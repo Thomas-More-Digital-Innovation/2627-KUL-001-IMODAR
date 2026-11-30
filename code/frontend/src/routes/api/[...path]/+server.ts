@@ -26,7 +26,9 @@ const proxy: RequestHandler = async ({ params, request, url }) => {
       if (value) headers.set(name, value);
     }
     for (const cookie of response.headers.getSetCookie()) headers.append('set-cookie', cookie);
-    return new Response(await response.arrayBuffer(), { status: response.status, headers });
+    // The Response constructor rejects any body, even an empty one, on null-body statuses.
+    const body = [204, 205, 304].includes(response.status) ? null : await response.arrayBuffer();
+    return new Response(body, { status: response.status, headers });
   } catch {
     return Response.json({ detail: 'The IMODAR API is unavailable.' }, { status: 502 });
   }
