@@ -62,7 +62,11 @@
     aria-controls="user-menu"
     onclick={() => (menuOpen = !menuOpen)}
   >
-    <img src="/images/avatar.svg" alt="" width="41" height="41" />
+    <img
+      class="size-[41px] rounded-full object-cover"
+      src={user?.avatar_url ?? '/images/avatar.svg'}
+      alt=""
+    />
     <span class="min-w-0 flex-1 overflow-hidden text-ellipsis">
       {user?.full_name}<br />{user?.email}
     </span><b aria-hidden="true">

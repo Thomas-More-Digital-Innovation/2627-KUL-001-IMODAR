@@ -1,14 +1,16 @@
 from datetime import UTC, datetime, timedelta
+from io import BytesIO
 
 import pyotp
 import pytest
 from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
+from PIL import Image
 from sqlalchemy import select, update
 
 from imodar import config
 from imodar.api.main import app
-from imodar.auth import service
+from imodar.auth import avatar, service
 from imodar.db.models import RecoveryCode, User, UserSession, UserStatus
 from imodar.db.session import get_session
 
@@ -57,7 +59,7 @@ def test_password_alone_grants_nothing(client):
 
 def test_enrolment_signs_in_and_stores_no_plaintext(client, session):
     secret, codes = enrol(client)
-    assert me(client).json() == {"email": EMAIL, "full_name": "Admin", "role": "admin"}
+    assert me(client).json() == {"email": EMAIL, "full_name": "Admin", "role": "admin", "avatar_url": None}
     user = session.scalars(select(User)).one()
     assert secret not in user.totp_secret and PASSWORD not in user.password_hash
     stored = session.scalars(select(RecoveryCode.code_hash)).all()
@@ -160,3 +162,96 @@ def test_seed_never_overwrites(client, session):
     assert session.scalars(select(User.password_hash)).one() == before
     with pytest.raises(ValueError):
         service.ensure_admin(session, "b@example.com", "B", "short")
+
+
+def profile(client, **changes):
+    return post(client, "profile", **{"full_name": "Admin", "email": EMAIL, **changes})
+
+
+def test_profile_name_changes_without_password(client):
+    enrol(client)
+    assert profile(client, full_name="  New Name ").json()["full_name"] == "New Name"
+    assert me(client).json()["full_name"] == "New Name"
+    assert profile(client, full_name="   ").status_code == 422
+
+
+def test_profile_email_change_needs_password_and_must_be_free(client, session):
+    enrol(client)
+    session.add(User(email="taken@example.com", full_name="Other", role="researcher"))
+    session.commit()
+    assert profile(client, email="new@example.com").status_code == 400
+    assert profile(client, email="new@example.com", current_password="wrong").status_code == 400
+    assert profile(client, email="TAKEN@example.com", current_password=PASSWORD).status_code == 409
+    assert profile(client, email="not-an-email", current_password=PASSWORD).status_code == 422
+    response = profile(client, email="New@Example.com", current_password=PASSWORD)
+    assert response.json()["email"] == "new@example.com"
+
+
+def test_profile_cannot_change_the_role(client):
+    enrol(client)
+    assert profile(client, role="researcher").json()["role"] == "admin"
+
+
+def image_bytes(fmt="PNG", size=(40, 20)):
+    output = BytesIO()
+    Image.new("RGB", size, "red").save(output, fmt)
+    return output.getvalue()
+
+
+def test_avatar_upload_is_normalised_and_removable(client):
+    enrol(client)
+    assert me(client).json()["avatar_url"] is None
+    assert client.get("/api/auth/avatar").status_code == 404
+    assert client.post("/api/auth/avatar", content=image_bytes("JPEG")).status_code == 204
+    url = me(client).json()["avatar_url"]
+    served = client.get(url)
+    assert served.headers["content-type"] == "image/webp"
+    assert Image.open(BytesIO(served.content)).size == (256, 256)
+    assert client.delete("/api/auth/avatar").status_code == 204
+    assert me(client).json()["avatar_url"] is None
+
+
+@pytest.mark.parametrize(
+    "body,status",
+    [(b"<svg/>", 422), (image_bytes("GIF"), 422), (b"\0" * (2 * 1024 * 1024 + 1), 413)],
+)
+def test_avatar_rejects_bad_uploads(client, body, status):
+    enrol(client)
+    assert client.post("/api/auth/avatar", content=body).status_code == status
+
+
+def test_avatar_rejects_decompression_bombs():
+    with pytest.raises(avatar.InvalidImage):
+        avatar.normalise(image_bytes(size=(8000, 6000)))
+
+
+def test_sessions_are_listed_and_revoked_one_by_one(client, session):
+    _, codes = enrol(client, remember=True)
+    other = TestClient(app, base_url="https://testserver", headers={"user-agent": "Other Browser"})
+    login(other)
+    post(other, "2fa/verify", code=codes[0])
+    listed = client.get("/api/auth/sessions").json()["sessions"]
+    assert [(s["current"], s["user_agent"]) for s in listed] == [(False, "Other Browser"), (True, "testclient")]
+    current, remote = listed[1]["id"], listed[0]["id"]
+    assert post(client, f"sessions/{current}/revoke").status_code == 400
+    assert post(client, f"sessions/{remote}/revoke").status_code == 204
+    assert post(client, f"sessions/{remote}/revoke").status_code == 404
+    assert (me(client).status_code, me(other).status_code) == (200, 401)
+
+
+def test_sessions_of_other_users_cannot_be_revoked(client, session):
+    enrol(client)
+    stranger = User(email="stranger@example.com", full_name="Stranger", role="researcher")
+    session.add(stranger)
+    session.flush()
+    foreign = UserSession(
+        user_id=stranger.id,
+        token_hash="x" * 64,
+        stage="full",
+        remember=False,
+        expires_at=datetime.now(UTC) + timedelta(hours=1),
+    )
+    session.add(foreign)
+    session.commit()
+    assert post(client, f"sessions/{foreign.id}/revoke").status_code == 404
+    assert session.get(UserSession, foreign.id) is not None

@@ -23,6 +23,7 @@ dependencies = [
     "matplotlib>=3.9,<3.13",
     "seaborn>=0.13",
     "scipy>=1.14",
+    "pillow>=10",
 ]
 
 [dependency-groups]

@@ -1,28 +1,70 @@
 <script lang="ts">
-  import { auth } from '#lib/api/auth.ts';
+  import { auth, type ActiveSession } from '#lib/api/auth.ts';
   import { messageOf } from '#lib/api/http.ts';
+  import { describeDevice } from '#lib/device.ts';
 
   import Button from './Button.svelte';
   import Card from './Card.svelte';
+  import Dialog from './Dialog.svelte';
   import Field from './Field.svelte';
   import Notice from './Notice.svelte';
 
+  type Confirmation = {
+    title: string;
+    text: string;
+    label: string;
+    danger: boolean;
+    success: string;
+    run: () => Promise<void>;
+  };
+
   let current = $state('');
   let next = $state('');
-  let confirmation = $state('');
+  let repeat = $state('');
   let busy = $state(false);
   let message = $state('');
   let error = $state('');
+  let sessions = $state<ActiveSession[] | null>(null);
+  let sessionsError = $state('');
+  let pending = $state<Confirmation | null>(null);
+  let dialogOpen = $state(false);
+  let dialogError = $state('');
 
-  async function run(action: () => Promise<void>, success: string) {
-    busy = true;
+  const others = $derived(sessions?.filter((session) => !session.current) ?? []);
+  const date = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+
+  async function loadSessions() {
+    try {
+      sessions = (await auth.sessions()).sessions;
+      sessionsError = '';
+    } catch (cause) {
+      sessionsError = messageOf(cause);
+    }
+  }
+
+  $effect(() => {
+    void loadSessions();
+  });
+
+  function ask(confirmation: Confirmation) {
+    pending = confirmation;
     message = '';
     error = '';
+    dialogError = '';
+    dialogOpen = true;
+  }
+
+  async function confirm() {
+    if (!pending) return;
+    busy = true;
+    dialogError = '';
     try {
-      await action();
-      message = success;
+      await pending.run();
+      message = pending.success;
+      dialogOpen = false;
+      await loadSessions();
     } catch (cause) {
-      error = messageOf(cause);
+      dialogError = messageOf(cause);
     } finally {
       busy = false;
     }
@@ -30,15 +72,45 @@
 
   function changePassword(event: SubmitEvent) {
     event.preventDefault();
-    if (next !== confirmation) {
+    if (next !== repeat) {
       message = '';
       error = 'The new passwords do not match.';
       return;
     }
-    void run(async () => {
-      await auth.changePassword({ current_password: current, new_password: next });
-      current = next = confirmation = '';
-    }, 'Password updated. Other devices were signed out.');
+    ask({
+      title: 'Change password',
+      text: 'Your password will change and every other device will be signed out.',
+      label: 'Change password',
+      danger: false,
+      success: 'Password updated. Other devices were signed out.',
+      run: async () => {
+        await auth.changePassword({ current_password: current, new_password: next });
+        current = next = repeat = '';
+      },
+    });
+  }
+
+  function signOut(session: ActiveSession) {
+    ask({
+      title: 'Sign out device',
+      text: `${describeDevice(session.user_agent)}, signed in ${date.format(new Date(session.created_at))}, will be signed out.`,
+      label: 'Sign out',
+      danger: true,
+      success: 'The device was signed out.',
+      run: () => auth.revokeSession(session.id),
+    });
+  }
+
+  function signOutOthers() {
+    const count = others.length;
+    ask({
+      title: 'Sign out other devices',
+      text: `${count} other ${count === 1 ? 'device' : 'devices'} will be signed out. This device stays signed in.`,
+      label: 'Sign out others',
+      danger: true,
+      success: 'Other devices were signed out.',
+      run: auth.revokeOthers,
+    });
   }
 </script>
 
@@ -75,7 +147,7 @@
           autocomplete="new-password"
           placeholder="Repeat new password"
           required
-          bind:value={confirmation}
+          bind:value={repeat}
         />
       </Field>
       <Button variant="primary" class="col-start-2 justify-self-end" disabled={busy}>
@@ -97,15 +169,52 @@
       </div>
       <Button
         variant="danger-outline"
-        disabled={busy}
-        onclick={() => run(auth.revokeOthers, 'Other devices were signed out.')}
+        disabled={busy || others.length === 0}
+        onclick={signOutOthers}
       >
         Sign out others
       </Button>
     </div>
-    <div class="mt-5 rounded-xl bg-[#f4f8f8] p-4">
-      This device
-      <p class="mt-1 text-muted">Current session</p>
-    </div>
+    {#if sessionsError}
+      <div class="mt-5"><Notice role="alert">{sessionsError}</Notice></div>
+    {:else if !sessions}
+      <p class="mt-5 text-muted">Loading sessions…</p>
+    {:else}
+      <ul class="mt-5 grid gap-3">
+        {#each sessions as session (session.id)}
+          <li class="flex items-center justify-between gap-4 rounded-xl bg-[#f4f8f8] p-4">
+            <div>
+              {describeDevice(session.user_agent)}
+              {#if session.current}<span class="text-brand">· This device</span>{/if}
+              <p class="mt-1 text-muted">
+                Signed in {date.format(new Date(session.created_at))} · Expires {date.format(
+                  new Date(session.expires_at),
+                )}
+              </p>
+            </div>
+            {#if !session.current}
+              <Button
+                variant="danger-link"
+                disabled={busy}
+                aria-label="Sign out {describeDevice(session.user_agent)}"
+                onclick={() => signOut(session)}
+              >
+                Sign out
+              </Button>
+            {/if}
+          </li>
+        {/each}
+      </ul>
+    {/if}
   </Card>
 </div>
+
+<Dialog title={pending?.title ?? ''} bind:open={dialogOpen}>
+  {#if dialogError}<Notice role="alert">{dialogError}</Notice>{/if}
+  <p>{pending?.text}</p>
+  {#snippet actions()}
+    <Button variant={pending?.danger ? 'danger' : 'primary'} disabled={busy} onclick={confirm}>
+      {busy ? 'Working…' : pending?.label}
+    </Button>
+  {/snippet}
+</Dialog>
