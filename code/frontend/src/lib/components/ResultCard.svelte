@@ -3,6 +3,7 @@
   import Card from './Card.svelte';
   import Graphs from './Graphs.svelte';
   import Markdown from './Markdown.svelte';
+  import QuestionBubble from './QuestionBubble.svelte';
   import { downloadCsv } from '#lib/csv.ts';
   let { result }: { result: AnalysisResponse } = $props();
   const label = 'text-[12.7px] tracking-[0.6px] text-muted uppercase';
@@ -20,11 +21,7 @@
   );
 </script>
 
-<p
-  class="max-w-[713px] self-end rounded-[17px] rounded-tr-[4px] bg-brand px-[21px] py-[17px] leading-[25px] wrap-anywhere text-white"
->
-  {result.question}
-</p>
+<QuestionBubble question={result.question} />
 <Card as="article" class="rounded-2xl shadow-[0_8px_34px_#143e4512]">
   <header class="border-b border-[#e6eded] px-[30px] py-[9px] text-[12.7px] text-muted">
     {result.table ? `Generated from ${result.table.row_count} rows` : 'No tabular data returned'}

@@ -18,7 +18,7 @@ from ..pipeline import Pipeline
 from .auth import require_user
 from .auth import router as auth_router
 from .contracts import AnalysisRequest, AnalysisResponse, HealthResponse, Study
-from .mapping import to_response
+from .mapping import to_response, to_turns
 from .mappings import router as mappings_router
 from .studies import router as studies_router
 from .vocabularies import router as vocabularies_router
@@ -94,12 +94,13 @@ def list_studies(warehouse: Annotated[Warehouse, Depends(get_warehouse)]) -> lis
     responses={503: {"description": "A dependency is unavailable"}},
 )
 def create_analysis(request: AnalysisRequest, pipeline: Annotated[Pipeline, Depends(get_pipeline)]) -> AnalysisResponse:
-    """Plan, validate, execute and summarise a question."""
+    """Plan, validate, execute and summarise a question, reading it as a follow-up to ``history``."""
     question = request.question.strip()
     if not question:
         raise HTTPException(422, "The question must not be blank.")
     try:
-        return to_response(pipeline.run(question, think=request.think, graphs=request.graphs))
+        result = pipeline.run(question, think=request.think, graphs=request.graphs, history=to_turns(request.history))
+        return to_response(result)
     except RuntimeError as error:
         logger.exception("Analysis dependency failed")
         raise HTTPException(503, "The analysis service is unavailable.") from error

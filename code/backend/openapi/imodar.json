@@ -1238,7 +1238,7 @@
     "/api/analyses": {
       "post": {
         "summary": "Create Analysis",
-        "description": "Plan, validate, execute and summarise a question.",
+        "description": "Plan, validate, execute and summarise a question, reading it as a follow-up to ``history``.",
         "operationId": "create_analysis_api_analyses_post",
         "requestBody": {
           "content": {
@@ -1348,6 +1348,15 @@
             "maxLength": 2000,
             "minLength": 1,
             "title": "Question"
+          },
+          "history": {
+            "items": {
+              "$ref": "#/components/schemas/PreviousTurn"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "title": "History",
+            "description": "Earlier turns of the same analysis, oldest first, so a follow-up is planned in context."
           },
           "think": {
             "anyOf": [
@@ -2207,6 +2216,43 @@
         ],
         "title": "NewConcept",
         "description": "A concept the warehouse lacks; options refer to it by its negative placeholder id until merge."
+      },
+      "PreviousTurn": {
+        "properties": {
+          "question": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Question"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "clarify",
+              "error"
+            ],
+            "title": "Status"
+          },
+          "summary": {
+            "type": "string",
+            "maxLength": 50000,
+            "title": "Summary",
+            "default": ""
+          },
+          "sql": {
+            "type": "string",
+            "maxLength": 50000,
+            "title": "Sql",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "question",
+          "status"
+        ],
+        "title": "PreviousTurn"
       },
       "RecoveryCodesResponse": {
         "properties": {

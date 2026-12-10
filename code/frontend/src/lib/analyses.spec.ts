@@ -1,11 +1,19 @@
 import { describe, expect, it, vi } from 'vitest';
-import { Analyses } from './analyses.svelte';
+import { Analyses, historyOf } from './analyses.svelte';
 import type { AnalysisResponse, createAnalysis } from './api/client';
+
+const answer = (question: string): AnalysisResponse =>
+  ({
+    question,
+    status: 'ok',
+    summary: `about ${question}`,
+    audit: { sql: 'SELECT 1' },
+  }) as AnalysisResponse;
 
 const setup = () => {
   const run = vi
     .fn<typeof createAnalysis>()
-    .mockResolvedValue({ status: 'ok' } as AnalysisResponse);
+    .mockImplementation(async ({ question }) => answer(question));
   return { run, store: new Analyses(run) };
 };
 
@@ -19,6 +27,28 @@ describe('Analyses', () => {
     store.select(null);
     await store.ask('second');
     expect(store.items.map((item) => item.title)).toEqual(['second', 'first']);
+  });
+
+  it('sends earlier turns of the active analysis with follow-ups only', async () => {
+    const { run, store } = setup();
+    await store.ask('first');
+    await store.ask('follow-up');
+    store.select(null);
+    await store.ask('fresh');
+    expect(run.mock.calls.map(([body]) => body.history?.map((turn) => turn.question))).toEqual([
+      [],
+      ['first'],
+      [],
+    ]);
+    expect(run.mock.calls[1][0].history).toEqual([
+      { question: 'first', status: 'ok', summary: 'about first', sql: 'SELECT 1' },
+    ]);
+  });
+
+  it('sends at most the latest twenty turns', () => {
+    const history = historyOf(Array.from({ length: 25 }, (_, index) => answer(`q${index}`)));
+    expect(history).toHaveLength(20);
+    expect(history[0].question).toBe('q5');
   });
 
   it('sends the thinking and graph choices with each question', async () => {

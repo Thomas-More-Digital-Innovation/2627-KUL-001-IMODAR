@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 import pandas as pd
 
 from . import config
+from .conversation import Turn, format_history
 from .llm import OllamaClient
 from .result_summary import summarize_result
 
@@ -17,7 +20,8 @@ CRITICAL CONSTRAINTS:
 3. SAMPLE ROWS ARE ILLUSTRATIVE ONLY: Use Sample Rows only to describe what an individual record looks like, never to compute counts, distributions, or totals. (If the Computed Summary is marked unavailable, report only values directly visible in the shown rows and note any truncation.)
 4. EXACT UNITS AND LABELS: State units, column names, study names, and group labels exactly as written in the Computed Summary or column names. Do not convert or assume units.
 5. NO STATISTICAL SIGNIFICANCE CLAIMS: Never claim statistical significance, call differences "significant", or cite p-values, confidence intervals, or hazard ratios—none are computed here.
-6. EMPTY RESULTS: If no records are returned (0 rows), state plainly that no matching records were found in the database.
+6. FOLLOW-UPS: Earlier turns, when given, only explain what the question refers to. Never repeat or reuse numbers from earlier answers; report only this result.
+7. EMPTY RESULTS: If no records are returned (0 rows), state plainly that no matching records were found in the database.
 """
 
 
@@ -35,6 +39,7 @@ class Synthesizer:
         total_rows: int,
         max_rows_for_prompt: int = config.SYNTH_MAX_ROWS,
         think: bool | None = None,
+        history: Sequence[Turn] = (),
     ) -> str:
         """Synthesize factual prose from the full-result summary and a bounded sample of rows."""
         if df is None or len(df) == 0:
@@ -78,7 +83,9 @@ class Synthesizer:
                 "Summarize the key facts answering the question based strictly and exclusively on the table above."
             )
 
-        user_prompt = f"""User Question:
+        earlier = format_history(history, include_sql=False)
+        context = f"{earlier}\n\nCurrent follow-up question" if earlier else "User Question"
+        user_prompt = f"""{context}:
 "{question}"
 
 Executed SQL Query:

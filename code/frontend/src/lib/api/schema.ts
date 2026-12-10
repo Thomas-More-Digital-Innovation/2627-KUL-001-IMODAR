@@ -543,7 +543,7 @@ export interface paths {
         put?: never;
         /**
          * Create Analysis
-         * @description Plan, validate, execute and summarise a question.
+         * @description Plan, validate, execute and summarise a question, reading it as a follow-up to ``history``.
          */
         post: operations["create_analysis_api_analyses_post"];
         delete?: never;
@@ -582,6 +582,11 @@ export interface components {
         AnalysisRequest: {
             /** Question */
             question: string;
+            /**
+             * History
+             * @description Earlier turns of the same analysis, oldest first, so a follow-up is planned in context.
+             */
+            history?: components["schemas"]["PreviousTurn"][];
             /**
              * Think
              * @description Model thinking mode; null uses the server default.
@@ -917,6 +922,26 @@ export interface components {
             synonyms: string[];
             /** Parent Id */
             parent_id?: number | null;
+        };
+        /** PreviousTurn */
+        PreviousTurn: {
+            /** Question */
+            question: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "ok" | "clarify" | "error";
+            /**
+             * Summary
+             * @default
+             */
+            summary: string;
+            /**
+             * Sql
+             * @default
+             */
+            sql: string;
         };
         /** RecoveryCodesResponse */
         RecoveryCodesResponse: {
