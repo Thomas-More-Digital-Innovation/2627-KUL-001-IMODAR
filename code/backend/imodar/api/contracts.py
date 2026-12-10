@@ -20,8 +20,20 @@ class Study(BaseModel):
     modalities: str
 
 
+class PreviousTurn(BaseModel):
+    question: str = Field(min_length=1, max_length=2000)
+    status: Literal["ok", "clarify", "error"]
+    summary: str = Field(default="", max_length=50000)
+    sql: str = Field(default="", max_length=50000)
+
+
 class AnalysisRequest(BaseModel):
     question: str = Field(min_length=1, max_length=2000)
+    history: list[PreviousTurn] = Field(
+        default_factory=list,
+        max_length=20,
+        description="Earlier turns of the same analysis, oldest first, so a follow-up is planned in context.",
+    )
     think: bool | None = Field(default=None, description="Model thinking mode; null uses the server default.")
     graphs: bool = Field(default=False, description="Also let the model choose graphs for the result.")
 

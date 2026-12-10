@@ -1,4 +1,14 @@
-import { createAnalysis, type AnalysisResponse } from './api/client';
+import { createAnalysis, type AnalysisResponse, type PreviousTurn } from './api/client';
+
+// The API accepts at most this many earlier turns; it decides itself how many reach the model.
+const MAX_HISTORY = 20;
+
+/** Earlier turns sent with a follow-up so the planner can resolve "them", "the same cohort", … */
+export function historyOf(results: AnalysisResponse[]): PreviousTurn[] {
+  return results
+    .slice(-MAX_HISTORY)
+    .map(({ question, status, summary, audit }) => ({ question, status, summary, sql: audit.sql }));
+}
 
 export interface Analysis {
   id: number;
@@ -35,7 +45,8 @@ export class Analyses {
     this.pending = question;
     this.error = null;
     try {
-      const result = await this.#run({ question, think: this.think, graphs: this.graphs });
+      const history = historyOf(this.active?.results ?? []);
+      const result = await this.#run({ question, history, think: this.think, graphs: this.graphs });
       if (this.active) {
         this.active.results.push(result);
       } else {

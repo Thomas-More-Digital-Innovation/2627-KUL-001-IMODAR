@@ -50,6 +50,48 @@ test('asks a question, audits it and downloads the rows', async ({ page }) => {
   await expect(page.getByText('Cases are higher.')).toBeVisible();
 });
 
+test('asks follow-ups with the earlier turns as context', async ({ page }) => {
+  const bodies: { question: string; history: { question: string; sql: string }[] }[] = [];
+  await page.route('**/api/analyses', (route) => {
+    const body = route.request().postDataJSON();
+    bodies.push(body);
+    const clarify = body.question === 'Survival';
+    return route.fulfill({
+      json: clarify
+        ? {
+            ...answer,
+            question: body.question,
+            status: 'clarify',
+            summary: 'Which study?',
+            table: null,
+          }
+        : { ...answer, question: body.question, summary: `Answer to ${body.question}` },
+    });
+  });
+  await page.goto('/');
+  const box = page.getByLabel('Ask a question');
+  await box.fill('Survival');
+  await box.press('Enter');
+  await expect(page.getByText('Which study?')).toBeVisible();
+  await expect(box).toHaveAttribute('placeholder', 'Answer the clarification');
+
+  await box.fill('Study A');
+  await box.press('Enter');
+  await expect(page.getByText('Answer to Study A')).toBeVisible();
+  await expect(box).toHaveAttribute('placeholder', 'Ask a follow-up question');
+  expect(bodies.map((body) => body.history.map((turn) => turn.question))).toEqual([
+    [],
+    ['Survival'],
+  ]);
+
+  await page.getByRole('button', { name: '+ New analysis' }).click();
+  await expect(box).toHaveAttribute('placeholder', 'Ask a question');
+  await box.fill('Compare CRP');
+  await box.press('Enter');
+  await expect(page.getByText('Answer to Compare CRP')).toBeVisible();
+  expect(bodies[2].history).toEqual([]);
+});
+
 test('renders markdown without trusting it and sends thinking mode', async ({ page }) => {
   let think: unknown;
   await page.route('**/api/analyses', (route) => {

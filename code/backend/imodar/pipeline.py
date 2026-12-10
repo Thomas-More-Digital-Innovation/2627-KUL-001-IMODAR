@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 from .concepts import ConceptIndex, Resolution
+from .conversation import Turn
 from .engine import ExecResult, Warehouse
 from .guard import GuardReport
 from .llm import OllamaClient
@@ -45,12 +47,18 @@ class Pipeline:
         self.synthesizer = Synthesizer(self.llm)
 
     def run(
-        self, question: str, synthesize_prose: bool = True, think: bool | None = None, graphs: bool = False
+        self,
+        question: str,
+        synthesize_prose: bool = True,
+        think: bool | None = None,
+        graphs: bool = False,
+        history: Sequence[Turn] = (),
     ) -> PipelineResult:
+        """Answer a question; ``history`` holds the analysis's earlier turns, oldest first, for follow-ups."""
         t0 = time.perf_counter()
 
         # Run planner (which includes semantic resolution, guardrail validation, and execution)
-        plan: PlanResult = self.planner.plan_query(question, think=think)
+        plan: PlanResult = self.planner.plan_query(question, think=think, history=history)
 
         if plan.status == "clarify":
             total_elapsed = (time.perf_counter() - t0) * 1000
@@ -95,6 +103,7 @@ class Pipeline:
                 df=plan.exec_result.df,
                 total_rows=plan.exec_result.row_count,
                 think=think,
+                history=history,
             )
 
         graph_result = None

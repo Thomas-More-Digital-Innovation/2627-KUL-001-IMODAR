@@ -5,6 +5,7 @@ import pandas as pd
 import pytest
 
 import imodar.synthesizer as synthesizer_mod
+from imodar.conversation import Turn
 from imodar.llm import OllamaClient
 from imodar.synthesizer import SYNTHESIS_SYSTEM_PROMPT, Synthesizer
 
@@ -150,3 +151,14 @@ def test_synthesize_empty_df_skips_summary_and_llm(monkeypatch, empty_df):
     out = Synthesizer(llm).synthesize("Any rows?", "SELECT 1 WHERE FALSE", empty_df, total_rows=0)
     assert "No matching records" in out
     assert recorded == []
+
+
+def test_follow_up_is_phrased_with_earlier_questions_but_not_their_sql():
+    llm, recorded = _stub_llm()
+    earlier = Turn("Mean age per study?", "ok", "Study A is 50.", "SELECT secret_marker FROM omop.person")
+    Synthesizer(llm).synthesize(
+        question="And for women?", sql="SELECT 1", df=_synthetic_df(), total_rows=137, history=[earlier]
+    )
+    prompt = recorded[0][-1]["content"]
+    assert "Mean age per study?" in prompt and "secret_marker" not in prompt
+    assert 'Current follow-up question:\n"And for women?"' in prompt

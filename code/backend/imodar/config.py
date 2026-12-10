@@ -48,6 +48,9 @@ QUERY_TIMEOUT_S = float(os.getenv("IMODAR_QUERY_TIMEOUT_S", "30"))
 MAX_PLAN_ATTEMPTS = int(os.getenv("IMODAR_MAX_ATTEMPTS", "3"))
 # Statistics come from result_summary; a large raw sample only tempts the model to compute its own.
 SYNTH_MAX_ROWS = int(os.getenv("IMODAR_SYNTH_MAX_ROWS", "15"))
+# Follow-ups see only the latest turns, with answers clipped, so long analyses keep prompts small.
+FOLLOW_UP_TURNS = int(os.getenv("IMODAR_FOLLOW_UP_TURNS", "5"))
+FOLLOW_UP_SUMMARY_CHARS = int(os.getenv("IMODAR_FOLLOW_UP_SUMMARY_CHARS", "1500"))
 
 # Application database; the study warehouse above is separate. The default matches docker-compose.yml.
 DATABASE_URL = os.getenv("DATABASE_URL", "postgresql+psycopg://imodar:imodar@localhost:5432/imodar")

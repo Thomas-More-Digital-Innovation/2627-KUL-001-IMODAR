@@ -2,6 +2,7 @@
 
 import json
 
+from ..conversation import Turn
 from ..engine import ExecResult
 from ..pipeline import PipelineResult
 from .contracts import (
@@ -10,6 +11,7 @@ from .contracts import (
     Graph,
     GraphReport,
     GuardCheck,
+    PreviousTurn,
     RejectedGraph,
     ResolvedEntity,
     ResultTable,
@@ -100,3 +102,7 @@ def to_response(result: PipelineResult) -> AnalysisResponse:
             attempts=len(result.attempts),
         ),
     )
+
+
+def to_turns(history: list[PreviousTurn]) -> list[Turn]:
+    return [Turn(question=turn.question, status=turn.status, summary=turn.summary, sql=turn.sql) for turn in history]

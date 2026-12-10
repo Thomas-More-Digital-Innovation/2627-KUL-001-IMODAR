@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -10,6 +11,7 @@ import pandas as pd
 
 from . import config
 from .concepts import ConceptHit, ConceptIndex, Resolution, ValueHit, candidate_mentions
+from .conversation import Turn, format_history, recent
 from .engine import ExecResult, Warehouse
 from .guard import GuardReport, validate
 from .llm import OllamaClient
@@ -162,7 +164,15 @@ CRITICAL ARCHITECTURAL CONSTRAINTS:
      (`CASE WHEN rec.value_as_string = 'No' THEN 0 ELSE 1 END AS event`, LEFT JOIN on person_id), otherwise `1 AS event`.
    - You MUST state this event assumption explicitly in your plan reasoning so the user can see it.
    - Exclude persons without a survival measurement. Do not return a Kaplan-Meier question as a count or average.
-7. DUCKDB DIALECT:
+7. FOLLOW-UP QUESTIONS (when an 'Earlier in this analysis' section is given):
+   - Read the current question as a continuation: resolve references such as "them", "those patients", "the same
+     cohort", "now split by sex" or "what about study X" against the earlier questions and their SQL.
+   - If you asked for clarification in the latest turn, treat the current question as the answer to it and plan the
+     original question with that answer.
+   - You may reuse or extend earlier SQL; its concept IDs already passed validation.
+   - Earlier answers are context only, never data: always compute the requested values with a new query.
+   - If the current question is unrelated to the earlier turns, plan it on its own.
+8. DUCKDB DIALECT:
    - DuckDB supports standard SQL, CTEs (`WITH ...`), `ROUND(...)`, `COUNT(DISTINCT ...)`, string aggregations `string_agg(...)`, and case-insensitive comparison (`ILIKE`).
 """
 
@@ -181,9 +191,15 @@ class QueryPlanner:
         frame = self.wh.query_df("SELECT concept_id FROM omop.concept WHERE concept_id IN ?", [sorted(ids)])
         return set(frame.concept_id.astype(int))
 
-    def extract_and_resolve(self, question: str) -> list[Resolution]:
-        """Resolve mentions in the question using candidate n-grams against the concept index."""
+    def extract_and_resolve(self, question: str, history: Sequence[Turn] = ()) -> list[Resolution]:
+        """Resolve mentions in the question using candidate n-grams against the concept index.
+
+        A follow-up often names its entities only in the turn before ("and in women?"), so that turn's
+        mentions are resolved too, after the question's own.
+        """
         candidates = candidate_mentions(question)
+        if previous := recent(history)[-1:]:
+            candidates += candidate_mentions(previous[0].question)
         resolutions = self.concept_index.resolve(candidates)
         # Keep resolutions that actually found a concept or value
         meaningful = [r for r in resolutions if r.concepts or r.values]
@@ -195,13 +211,16 @@ class QueryPlanner:
         max_attempts: int = config.MAX_PLAN_ATTEMPTS,
         temperature: float = 0.0,
         think: bool | None = None,
+        history: Sequence[Turn] = (),
     ) -> PlanResult:
         # Step 1: Semantic Entity Resolution
-        resolutions = self.extract_and_resolve(question)
+        resolutions = self.extract_and_resolve(question, history)
         concepts_prompt = format_concepts_prompt(resolutions)
+        earlier = format_history(history, include_sql=True)
+        context = f"{earlier}\n\nCurrent follow-up question" if earlier else "User Question"
 
         # Initial prompt
-        user_prompt = f"""User Question:
+        user_prompt = f"""{context}:
 "{question}"
 
 {concepts_prompt}
