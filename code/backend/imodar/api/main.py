@@ -10,12 +10,15 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
+from ..access import AccessScope
+from ..auth import access_service
 from ..auth.security import cipher
-from ..db.session import get_engine
+from ..db.session import get_engine, get_session
 from ..engine import Warehouse
 from ..ingest import service, vocabulary_service
 from ..pipeline import Pipeline
-from .auth import require_user
+from .access import router as access_router
+from .auth import CurrentPrincipal, require_user
 from .auth import router as auth_router
 from .contracts import AnalysisRequest, AnalysisResponse, HealthResponse, Study
 from .mapping import to_response, to_turns
@@ -39,9 +42,9 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     yield
 
 
-# TODO: add per-study authorisation; every signed-in user can currently query every study.
 app = FastAPI(title="IMODAR API", version="0.1.0", lifespan=lifespan)
 app.include_router(auth_router)
+app.include_router(access_router)
 app.include_router(studies_router)
 app.include_router(mappings_router)
 app.include_router(vocabularies_router)
@@ -69,6 +72,21 @@ def get_pipeline(_: Annotated[Warehouse, Depends(get_warehouse)]) -> Pipeline:
         raise HTTPException(503, "The terminology service is unavailable.") from error
 
 
+def get_scope(
+    principal: CurrentPrincipal,
+    db: Annotated[Session, Depends(get_session)],
+    warehouse: Annotated[Warehouse, Depends(get_warehouse)],
+) -> AccessScope:
+    """The studies and fields the signed-in user may read, loaded fresh for every request."""
+    scope = access_service.scope_for(db, principal.user_id, warehouse.schema)
+    # Returns the connection to the pool; an analysis can run for minutes.
+    db.rollback()
+    return scope
+
+
+Scope = Annotated[AccessScope, Depends(get_scope)]
+
+
 @app.get("/api/health")
 def health() -> HealthResponse:
     """Liveness only; does not touch the warehouse or the model."""
@@ -78,14 +96,17 @@ def health() -> HealthResponse:
 @app.get(
     "/api/studies", dependencies=[Depends(require_user)], responses={503: {"description": "Warehouse unavailable"}}
 )
-def list_studies(warehouse: Annotated[Warehouse, Depends(get_warehouse)]) -> list[Study]:
+def list_studies(warehouse: Annotated[Warehouse, Depends(get_warehouse)], scope: Scope) -> list[Study]:
     """List the studies that contain queryable data."""
     frame = warehouse.query_df(
         "SELECT study_id, study_name, coalesce(n_participants, 0) AS n_participants, "
         "coalesce(CAST(modalities AS VARCHAR), '') AS modalities "
         "FROM catalog.studies WHERE has_data ORDER BY study_id"
     )
-    return [Study.model_validate(row) for row in frame.to_dict("records")]
+    granted = scope.study_ids
+    return [
+        Study.model_validate(row) for row in frame.to_dict("records") if granted is None or row["study_id"] in granted
+    ]
 
 
 @app.post(
@@ -93,13 +114,17 @@ def list_studies(warehouse: Annotated[Warehouse, Depends(get_warehouse)]) -> lis
     dependencies=[Depends(require_user)],
     responses={503: {"description": "A dependency is unavailable"}},
 )
-def create_analysis(request: AnalysisRequest, pipeline: Annotated[Pipeline, Depends(get_pipeline)]) -> AnalysisResponse:
+def create_analysis(
+    request: AnalysisRequest, pipeline: Annotated[Pipeline, Depends(get_pipeline)], scope: Scope
+) -> AnalysisResponse:
     """Plan, validate, execute and summarise a question, reading it as a follow-up to ``history``."""
     question = request.question.strip()
     if not question:
         raise HTTPException(422, "The question must not be blank.")
     try:
-        result = pipeline.run(question, think=request.think, graphs=request.graphs, history=to_turns(request.history))
+        result = pipeline.run(
+            question, think=request.think, graphs=request.graphs, history=to_turns(request.history), scope=scope
+        )
         return to_response(result)
     except RuntimeError as error:
         logger.exception("Analysis dependency failed")

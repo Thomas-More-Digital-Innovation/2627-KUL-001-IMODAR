@@ -13,6 +13,7 @@ from sqlglot import exp, parse_one
 from sqlglot.errors import ParseError
 
 from . import config
+from .access import AccessScope, apply_scope, scoped_schema
 from .guard import DIALECT
 
 QUERYABLE_SCHEMAS = ("omop", "genomics", "catalog", "imaging")
@@ -102,11 +103,14 @@ class Warehouse:
     def tables(self) -> list[str]:
         return [f"{s}.{t}" for s, ts in self.schema.items() for t in ts]
 
-    def value_profile(self, max_distinct: int = 25) -> dict[str, list]:
-        """Distinct values of low-cardinality text columns (helps the planner write exact filters)."""
+    def value_profile(self, max_distinct: int = 25, scope: AccessScope | None = None) -> dict[str, list]:
+        """Distinct values of low-cardinality text columns (helps the planner write exact filters).
+
+        With a ``scope`` only values the user could read themselves are listed.
+        """
         prof: dict[str, list] = {}
         cur = self.con.cursor()
-        for s, ts in self.schema.items():
+        for s, ts in scoped_schema(self.schema, scope).items():
             for t, cols in ts.items():
                 for c, ty in cols.items():
                     if ty != "VARCHAR" or any(k in c for k in PROFILE_SKIP) or c.endswith("_id"):
@@ -114,6 +118,7 @@ class Warehouse:
                     column = exp.column(c, quoted=True)
                     table = exp.table_(t, db=s, quoted=True)
                     distinct = exp.select(column).distinct().from_(table).where(column.is_(exp.null()).not_())
+                    distinct = apply_scope(distinct, self.schema, scope)
                     n = cur.execute(_count_query(distinct)).fetchone()[0]
                     if 0 < n <= max_distinct:
                         listing = distinct.order_by(column).sql(dialect=DIALECT)

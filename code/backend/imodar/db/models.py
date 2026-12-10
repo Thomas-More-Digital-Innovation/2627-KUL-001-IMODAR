@@ -5,7 +5,19 @@ from __future__ import annotations
 import enum
 from datetime import datetime
 
-from sqlalchemy import BigInteger, DateTime, Enum, ForeignKey, Index, LargeBinary, MetaData, String, func
+from sqlalchemy import (
+    BigInteger,
+    CheckConstraint,
+    DateTime,
+    Enum,
+    ForeignKey,
+    Index,
+    LargeBinary,
+    MetaData,
+    String,
+    UniqueConstraint,
+    func,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
@@ -43,6 +55,7 @@ class User(Base):
     """A workspace account."""
 
     __tablename__ = "users"
+    __table_args__ = (CheckConstraint("access_level BETWEEN 1 AND 6", name="access_level"),)
 
     id: Mapped[int] = mapped_column(primary_key=True)
     email: Mapped[str] = mapped_column(String(320))
@@ -65,6 +78,8 @@ class User(Base):
     # Deferred: every request loads the user, but only the avatar endpoint needs the image.
     avatar: Mapped[bytes | None] = mapped_column(LargeBinary, deferred=True)
     avatar_updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Overrides the role's level for this user only; null follows the role.
+    access_level: Mapped[int | None]
 
 
 class SessionStage(enum.StrEnum):
@@ -187,3 +202,52 @@ class VocabularyLoad(Base):
     created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class RoleLevelSetting(Base):
+    """The access level (1-6) every user of a role gets unless their own account overrides it."""
+
+    __tablename__ = "role_levels"
+    __table_args__ = (CheckConstraint("level BETWEEN 1 AND 6", name="level"),)
+
+    role: Mapped[Role] = mapped_column(
+        Enum(Role, name="role", native_enum=False, length=20, create_constraint=True, values_callable=_values),
+        primary_key=True,
+    )
+    level: Mapped[int]
+
+
+class StudyGrant(Base):
+    """A study a non-admin user may query. Study ids are warehouse identifiers, not foreign keys."""
+
+    __tablename__ = "study_grants"
+    __table_args__ = (UniqueConstraint("user_id", "study_id"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    study_id: Mapped[str] = mapped_column(String(40))
+
+
+class RoleStudyGrant(Base):
+    """A study every user with this role may query. Study ids are warehouse identifiers, not foreign keys."""
+
+    __tablename__ = "role_study_grants"
+    __table_args__ = (UniqueConstraint("role", "study_id"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    role: Mapped[Role] = mapped_column(
+        Enum(Role, name="role", native_enum=False, length=20, create_constraint=True, values_callable=_values)
+    )
+    study_id: Mapped[str] = mapped_column(String(40))
+
+
+class StudyFieldLevel(Base):
+    """A study's sensitivity level for one column, concept or modality; absent rows use the default."""
+
+    __tablename__ = "study_field_levels"
+    __table_args__ = (UniqueConstraint("study_id", "field_key"), CheckConstraint("level BETWEEN 1 AND 6", name="level"))
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    study_id: Mapped[str] = mapped_column(String(40))
+    field_key: Mapped[str] = mapped_column(String(200))
+    level: Mapped[int]

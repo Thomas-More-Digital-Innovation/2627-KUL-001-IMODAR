@@ -23,12 +23,22 @@ export async function request(
   throw new ApiError(response.status, detail);
 }
 
-export function json(body: unknown): RequestInit {
+export function json(body: unknown, method: 'POST' | 'PUT' = 'POST'): RequestInit {
   return {
-    method: 'POST',
+    method,
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(body),
   };
+}
+
+/** Calls an `/api/admin` endpoint and decodes its JSON body, if any. */
+export async function adminCall<T>(
+  path: string,
+  init: RequestInit = {},
+  fetcher: typeof fetch = fetch,
+): Promise<T> {
+  const response = await request(`/api/admin/${path}`, 'The request failed.', init, fetcher);
+  return response.status === 204 ? (undefined as T) : response.json();
 }
 
 export function messageOf(error: unknown): string {

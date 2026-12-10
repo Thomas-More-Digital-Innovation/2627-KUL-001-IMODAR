@@ -1,0 +1,236 @@
+"""Study grants, role levels and field sensitivity stored in Postgres, turned into an ``AccessScope``."""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
+
+from sqlalchemy import delete, select
+from sqlalchemy.orm import Session
+from sqlglot import exp
+
+from ..access import (
+    MAX_LEVEL,
+    MODALITY_COLUMN,
+    STUDY_COLUMN,
+    AccessScope,
+    build_scope,
+    column_key,
+    concept_key,
+    modality_key,
+    study_tables,
+)
+from ..db.models import (
+    Role,
+    RoleLevelSetting,
+    RoleStudyGrant,
+    StudyFieldLevel,
+    StudyGrant,
+    User,
+    UserStatus,
+)
+from ..engine import Warehouse
+from ..guard import DIALECT
+
+# Used when a role has no row, e.g. before the seeding migration ran.
+DEFAULT_ROLE_LEVELS = {Role.INTERN: 1, Role.RESEARCHER: 3, Role.ADMIN: MAX_LEVEL}
+NON_ADMIN_ROLES = (Role.INTERN, Role.RESEARCHER)
+
+
+class AccessError(Exception):
+    """A request the access rules refuse; the message is safe to show."""
+
+
+class NotFound(AccessError):
+    pass
+
+
+class Conflict(AccessError):
+    pass
+
+
+class Invalid(AccessError):
+    pass
+
+
+@dataclass(frozen=True)
+class Field:
+    key: str
+    kind: str  # "column" | "concept" | "modality"
+    label: str
+
+
+def role_levels(db: Session) -> dict[Role, int]:
+    stored = {row.role: row.level for row in db.scalars(select(RoleLevelSetting))}
+    return {role: stored.get(role, DEFAULT_ROLE_LEVELS[role]) for role in Role}
+
+
+def effective_level(user: User, levels: Mapping[Role, int]) -> int:
+    return user.access_level if user.access_level is not None else levels[user.role]
+
+
+def grants(db: Session, user_ids: Iterable[int] | None = None) -> dict[int, list[str]]:
+    query = select(StudyGrant).order_by(StudyGrant.study_id)
+    if user_ids is not None:
+        query = query.where(StudyGrant.user_id.in_(list(user_ids)))
+    out: dict[int, list[str]] = {}
+    for grant in db.scalars(query):
+        out.setdefault(grant.user_id, []).append(grant.study_id)
+    return out
+
+
+def role_grants(db: Session) -> dict[Role, list[str]]:
+    out: dict[Role, list[str]] = {role: [] for role in NON_ADMIN_ROLES}
+    for grant in db.scalars(select(RoleStudyGrant).order_by(RoleStudyGrant.study_id)):
+        if grant.role in out:
+            out[grant.role].append(grant.study_id)
+    return out
+
+
+def scope_for(db: Session, user_id: int, schema: dict) -> AccessScope:
+    """Everything one user may read; administrators are unrestricted, unknown users see nothing."""
+    user = db.get(User, user_id)
+    if user is None:
+        return AccessScope(studies=())
+    if user.role is Role.ADMIN:
+        return AccessScope.unrestricted()
+    personal = grants(db, [user_id]).get(user_id, [])
+    by_role = list(db.scalars(select(RoleStudyGrant.study_id).where(RoleStudyGrant.role == user.role)))
+    studies = sorted(set(personal) | set(by_role))
+    levels = (
+        {
+            (row.study_id, row.field_key): row.level
+            for row in db.scalars(select(StudyFieldLevel).where(StudyFieldLevel.study_id.in_(studies)))
+        }
+        if studies
+        else {}
+    )
+    return build_scope(
+        schema,
+        admin=False,
+        effective_level=effective_level(user, role_levels(db)),
+        study_ids=studies,
+        levels=levels,
+    )
+
+
+def _keeps_full_access(role: Role, status: UserStatus, access_level: int | None) -> bool:
+    return role is Role.ADMIN and status is UserStatus.ACTIVE and access_level in (None, MAX_LEVEL)
+
+
+def update_user(db: Session, user_id: int, role: Role, status: UserStatus, access_level: int | None) -> User:
+    """Change role, status and level override; refuses to leave the workspace without an active administrator."""
+    # Locking every active admin serialises concurrent demotions, so two admins cannot demote each other.
+    admins = {
+        admin.id
+        for admin in db.scalars(
+            select(User).where(User.role == Role.ADMIN, User.status == UserStatus.ACTIVE).with_for_update()
+        )
+        if _keeps_full_access(admin.role, admin.status, admin.access_level)
+    }
+    user = db.get(User, user_id)
+    if user is None:
+        raise NotFound("User not found.")
+    if admins == {user_id} and not _keeps_full_access(role, status, access_level):
+        raise Conflict("The last active administrator must keep full access.")
+    user.role, user.status, user.access_level = role, status, access_level
+    db.commit()
+    return user
+
+
+def set_grants(db: Session, user_id: int, study_ids: Iterable[str], known: set[str]) -> User:
+    user = db.get(User, user_id)
+    if user is None:
+        raise NotFound("User not found.")
+    wanted = set(study_ids)
+    if unknown := sorted(wanted - known):
+        raise NotFound(f"Unknown studies: {', '.join(unknown)}.")
+    db.execute(delete(StudyGrant).where(StudyGrant.user_id == user_id))
+    db.add_all(StudyGrant(user_id=user_id, study_id=study_id) for study_id in sorted(wanted))
+    db.commit()
+    return user
+
+
+def set_role_grants(db: Session, role: Role, study_ids: Iterable[str], known: set[str]) -> list[str]:
+    if role is Role.ADMIN:
+        raise Invalid("Administrators already have access to every study.")
+    wanted = set(study_ids)
+    if unknown := sorted(wanted - known):
+        raise NotFound(f"Unknown studies: {', '.join(unknown)}.")
+    db.execute(delete(RoleStudyGrant).where(RoleStudyGrant.role == role))
+    ordered = sorted(wanted)
+    db.add_all(RoleStudyGrant(role=role, study_id=study_id) for study_id in ordered)
+    db.commit()
+    return ordered
+
+
+def set_role_levels(db: Session, levels: Mapping[Role, int]) -> dict[Role, int]:
+    if levels.get(Role.ADMIN, MAX_LEVEL) != MAX_LEVEL:
+        raise Invalid("The admin role always keeps level 6.")
+    for role, level in levels.items():
+        db.merge(RoleLevelSetting(role=role, level=level))
+    db.commit()
+    return role_levels(db)
+
+
+def study_fields(warehouse: Warehouse, study_id: str) -> list[Field]:
+    """The study's columns, recorded concepts and modalities, introspected from the warehouse."""
+    schema = warehouse.schema
+    tables = study_tables(schema)
+    fields = [
+        Field(column_key(s, t, c), "column", f"{s}.{t}.{c}")
+        for s, t in tables
+        for c in schema[s][t]
+        if c != STUDY_COLUMN
+    ]
+    if "concept_coverage" in schema.get("catalog", {}):
+        concepts = warehouse.query_df(
+            "SELECT concept_id, any_value(concept_name) AS concept_name FROM catalog.concept_coverage "
+            "WHERE study_id = ? GROUP BY concept_id ORDER BY concept_name, concept_id",
+            [study_id],
+        )
+        fields += [
+            Field(concept_key(int(row.concept_id)), "concept", str(row.concept_name or row.concept_id))
+            for row in concepts.itertuples()
+        ]
+    modalities: set[str] = set()
+    for s, t in tables:
+        if MODALITY_COLUMN in schema[s][t]:
+            column = exp.column(MODALITY_COLUMN, quoted=True)
+            query = (
+                exp.select(column.as_("m"))
+                .distinct()
+                .from_(exp.table_(t, db=s, quoted=True))
+                .where(exp.column(STUDY_COLUMN).eq(exp.convert(study_id)), column.is_(exp.null()).not_())
+            )
+            frame = warehouse.query_df(query.sql(dialect=DIALECT))
+            modalities |= {str(m) for m in frame.m}
+    fields += [Field(modality_key(m), "modality", m) for m in sorted(modalities)]
+    return fields
+
+
+def field_settings(db: Session, study_id: str) -> dict[str, int]:
+    return {
+        row.field_key: row.level
+        for row in db.scalars(select(StudyFieldLevel).where(StudyFieldLevel.study_id == study_id))
+    }
+
+
+@dataclass(frozen=True)
+class FieldChange:
+    key: str
+    level: int | None
+
+
+def set_field_settings(db: Session, study_id: str, changes: list[FieldChange], known_keys: set[str]) -> None:
+    """Replace the required access level of each listed field; a null level falls back to the default."""
+    if unknown := sorted({c.key for c in changes} - known_keys):
+        raise NotFound(f"Unknown fields: {', '.join(unknown[:10])}.")
+    if len({c.key for c in changes}) != len(changes):
+        raise Invalid("A field is listed more than once.")
+    keys = [c.key for c in changes]
+    db.execute(delete(StudyFieldLevel).where(StudyFieldLevel.study_id == study_id, StudyFieldLevel.field_key.in_(keys)))
+    for change in changes:
+        if change.level is not None:
+            db.add(StudyFieldLevel(study_id=study_id, field_key=change.key, level=change.level))
+    db.commit()

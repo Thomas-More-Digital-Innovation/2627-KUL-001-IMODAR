@@ -133,7 +133,7 @@
         <label class="flex items-center gap-2 text-[14px]">
           Maps to
           <select
-            class={small}
+            class="h-9 rounded-lg border border-field bg-white pl-2.5"
             value={mapping.target}
             onchange={(event) => {
               value = { ...mappings, [column.name]: { target: event.currentTarget.value } };

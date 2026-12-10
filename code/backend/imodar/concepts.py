@@ -15,6 +15,7 @@ import re
 from dataclasses import dataclass, field
 
 from . import config
+from .access import AccessScope
 from .engine import Warehouse
 from .reranker import Reranker, get_reranker
 
@@ -49,6 +50,8 @@ class Resolution:
     concepts: list[ConceptHit] = field(default_factory=list)
     values: list[ValueHit] = field(default_factory=list)
 
+
+OBSERVATION_VALUE = "omop.observation.value_as_string"
 
 SCOPE = """
     SELECT concept_id FROM omop.concept WHERE vocabulary_id IN ('OncoTree', 'IMO_LOCAL', 'Gender')
@@ -114,56 +117,55 @@ class ConceptIndex:
         for key in self.exact_lookup:
             self.exact_lookup[key].sort(key=lambda cid: (len(self.coverage.get(cid, [])) > 0, -cid), reverse=True)
 
-        # 3. Categorical value exact lookup
+        # 3. Categorical value exact lookup; each value remembers the studies it occurs in, so a scoped
+        # user is only offered values they could read themselves.
         self.exact_value_lookup: dict[str, list[dict]] = {}
-        for col in ("gene_symbol", "variant_type", "cnv_status", "fusion_gene", "ngs_panel"):
-            for v in wh.query_df(f"SELECT DISTINCT {col} AS v FROM genomics.ngs_variant WHERE {col} IS NOT NULL").v:
-                item = {
-                    "table_column": f"genomics.ngs_variant.{col}",
-                    "value": str(v),
-                    "concept_id": None,
-                    "concept_name": None,
-                }
-                self.exact_value_lookup.setdefault(str(v).strip().lower(), []).append(item)
-        for r in wh.query_df(
-            "SELECT DISTINCT observation_concept_id cid, value_as_string v, value_source_value s FROM omop.observation"
-        ).itertuples():
-            cid = int(r.cid)
-            c_name = self.concepts[cid].concept_name if cid in self.concepts else None
-            item = {
-                "table_column": "omop.observation.value_as_string",
-                "value": str(r.v),
-                "concept_id": cid,
-                "concept_name": c_name,
-            }
-            self.exact_value_lookup.setdefault(str(r.v).strip().lower(), []).append(item)
-            if r.s and r.s != r.v:
-                self.exact_value_lookup.setdefault(str(r.s).strip().lower(), []).append(item)
-        for v in wh.query_df("SELECT DISTINCT specimen_type v FROM omop.specimen WHERE specimen_type IS NOT NULL").v:
-            item = {
-                "table_column": "omop.specimen.specimen_type",
-                "value": str(v),
-                "concept_id": None,
-                "concept_name": None,
-            }
-            self.exact_value_lookup.setdefault(str(v).strip().lower(), []).append(item)
-        for v in wh.query_df("SELECT DISTINCT timepoint v FROM omop.measurement WHERE timepoint IS NOT NULL").v:
-            item = {
-                "table_column": "omop.measurement.timepoint",
-                "value": str(v),
-                "concept_id": None,
-                "concept_name": None,
-            }
-            self.exact_value_lookup.setdefault(str(v).strip().lower(), []).append(item)
+        self.value_studies: dict[tuple[str, str, int | None], set[str]] = {}
 
-        # 4. Observation value sets and hierarchies
+        items: dict[tuple[str, str, int | None], dict] = {}
+
+        def add_value(texts: tuple, table_column: str, value: object, cid: int | None, study: str) -> None:
+            key = (table_column, str(value), cid)
+            if key not in items:
+                items[key] = {
+                    "table_column": table_column,
+                    "value": str(value),
+                    "concept_id": cid,
+                    "concept_name": self.concepts[cid].concept_name if cid in self.concepts else None,
+                }
+            for text in {str(t).strip().lower() for t in texts if isinstance(t, str) and t.strip()}:
+                listed = self.exact_value_lookup.setdefault(text, [])
+                if not any(i is items[key] for i in listed):
+                    listed.append(items[key])
+            self.value_studies.setdefault(key, set()).add(study)
+
+        for col in ("gene_symbol", "variant_type", "cnv_status", "fusion_gene", "ngs_panel"):
+            for r in wh.query_df(
+                f"SELECT DISTINCT {col} AS v, study_id FROM genomics.ngs_variant WHERE {col} IS NOT NULL"
+            ).itertuples():
+                add_value((r.v,), f"genomics.ngs_variant.{col}", r.v, None, r.study_id)
+        for r in wh.query_df(
+            "SELECT DISTINCT observation_concept_id cid, value_as_string v, value_source_value s, study_id "
+            "FROM omop.observation"
+        ).itertuples():
+            add_value((r.v, r.s), "omop.observation.value_as_string", r.v, int(r.cid), r.study_id)
+        for r in wh.query_df(
+            "SELECT DISTINCT specimen_type v, study_id FROM omop.specimen WHERE specimen_type IS NOT NULL"
+        ).itertuples():
+            add_value((r.v,), "omop.specimen.specimen_type", r.v, None, r.study_id)
+        for r in wh.query_df(
+            "SELECT DISTINCT timepoint v, study_id FROM omop.measurement WHERE timepoint IS NOT NULL"
+        ).itertuples():
+            add_value((r.v,), "omop.measurement.timepoint", r.v, None, r.study_id)
+
+        # 4. Observation value sets (per study, for scoping) and hierarchies
         vals = wh.query_df(
-            "SELECT observation_concept_id AS cid, value_as_string AS v, count(*) n "
+            "SELECT observation_concept_id AS cid, study_id, value_as_string AS v, count(*) n "
             "FROM omop.observation GROUP BY ALL ORDER BY cid, n DESC"
         )
-        self.obs_values: dict[int, list[str]] = {}
+        self.obs_values: dict[int, list[tuple[str, str, int]]] = {}
         for r in vals.itertuples():
-            self.obs_values.setdefault(int(r.cid), []).append(r.v)
+            self.obs_values.setdefault(int(r.cid), []).append((r.study_id, r.v, int(r.n)))
 
         desc = wh.query_df(f"""SELECT a.ancestor_concept_id AS a, a.descendant_concept_id AS d, c.concept_name AS n
                               FROM omop.concept_ancestor a JOIN omop.concept c ON c.concept_id = a.descendant_concept_id
@@ -173,7 +175,41 @@ class ConceptIndex:
         for r in desc.itertuples():
             self.descendants.setdefault(int(r.a), []).append((int(r.d), r.n))
 
-    def search(self, term: str, k: int = 3, domain: str | None = None) -> list[ConceptHit]:
+    def observation_values(self, concept_id: int, scope: AccessScope | None = None) -> list[str]:
+        """The concept's observed values, most frequent first, counting only rows the scope can read."""
+        counts: dict[str, int] = {}
+        for study, value, n in self.obs_values.get(concept_id, []):
+            if scope is None or scope.allows(study, column=OBSERVATION_VALUE, concept=concept_id):
+                counts[value] = counts.get(value, 0) + n
+        return sorted(counts, key=lambda v: -counts[v])
+
+    def visible_coverage(self, concept_id: int, scope: AccessScope | None = None) -> list[dict]:
+        if scope is None:
+            return self.coverage.get(concept_id, [])
+        out = []
+        for entry in self.coverage.get(concept_id, []):
+            modality = entry.get("modality") if isinstance(entry.get("modality"), str) else None
+            if not scope.allows(entry["study_id"], concept=concept_id, modality=modality):
+                continue
+            out.append(
+                {
+                    key: value
+                    if key == "study_id" or scope.allows(entry["study_id"], column=f"catalog.concept_coverage.{key}")
+                    else None
+                    for key, value in entry.items()
+                }
+            )
+        return out
+
+    def value_visible(self, table_column: str, value: str, concept_id: int | None, scope: AccessScope | None) -> bool:
+        if scope is None or not scope.restricted:
+            return True
+        studies = self.value_studies.get((table_column, value, concept_id), set())
+        return any(scope.allows(s, column=table_column, concept=concept_id) for s in studies)
+
+    def search(
+        self, term: str, k: int = 3, domain: str | None = None, scope: AccessScope | None = None
+    ) -> list[ConceptHit]:
         """Resolves term via Exact Match or Qdrant Semantic Search (no fuzzy fallback)."""
         hits: list[ConceptHit] = []
 
@@ -224,19 +260,24 @@ class ConceptIndex:
 
         # Attach coverage, observation value sets, and descendants
         for h in hits:
-            h.coverage = self.coverage.get(h.concept_id, [])
-            h.values = self.obs_values.get(h.concept_id, [])[:30]
+            h.coverage = self.visible_coverage(h.concept_id, scope)
+            h.values = self.observation_values(h.concept_id, scope)[:30]
             h.descendants = self.descendants.get(h.concept_id, [])
         return hits
 
-    def search_values(self, term: str, k: int = 5) -> list[ValueHit]:
+    def search_values(self, term: str, k: int = 5, scope: AccessScope | None = None) -> list[ValueHit]:
         """Resolves categorical value mentions via Exact Match or Qdrant (no fuzzy fallback)."""
         hits: list[ValueHit] = []
 
         # 1. Exact match for categorical values
         norm = term.strip().lower()
         if norm in self.exact_value_lookup:
-            for vh in self.exact_value_lookup[norm][:k]:
+            visible = [
+                vh
+                for vh in self.exact_value_lookup[norm]
+                if self.value_visible(vh["table_column"], vh["value"], vh["concept_id"], scope)
+            ]
+            for vh in visible[:k]:
                 hits.append(
                     ValueHit(
                         table_column=vh["table_column"],
@@ -267,16 +308,16 @@ class ConceptIndex:
                     )
                 )
 
-        return hits
+        return [h for h in hits if self.value_visible(h.table_column, h.value, h.concept_id, scope)]
 
-    def resolve(self, mentions: list[str]) -> list[Resolution]:
+    def resolve(self, mentions: list[str], scope: AccessScope | None = None) -> list[Resolution]:
         seen, res = set(), []
         for m in mentions:
             m = m.strip()
             if not m or m.lower() in seen:
                 continue
             seen.add(m.lower())
-            r = Resolution(m, self.search(m), self.search_values(m))
+            r = Resolution(m, self.search(m, scope=scope), self.search_values(m, scope=scope))
             res.append(r)
         return res
 

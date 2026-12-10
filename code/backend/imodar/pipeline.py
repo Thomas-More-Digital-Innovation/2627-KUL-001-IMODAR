@@ -6,6 +6,7 @@ import time
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
+from .access import AccessScope
 from .concepts import ConceptIndex, Resolution
 from .conversation import Turn
 from .engine import ExecResult, Warehouse
@@ -53,12 +54,16 @@ class Pipeline:
         think: bool | None = None,
         graphs: bool = False,
         history: Sequence[Turn] = (),
+        scope: AccessScope | None = None,
     ) -> PipelineResult:
-        """Answer a question; ``history`` holds the analysis's earlier turns, oldest first, for follow-ups."""
+        """Answer a question; ``history`` holds the analysis's earlier turns, oldest first, for follow-ups.
+
+        ``scope`` limits the studies, fields, concepts and modalities the question can read.
+        """
         t0 = time.perf_counter()
 
         # Run planner (which includes semantic resolution, guardrail validation, and execution)
-        plan: PlanResult = self.planner.plan_query(question, think=think, history=history)
+        plan: PlanResult = self.planner.plan_query(question, think=think, history=history, scope=scope)
 
         if plan.status == "clarify":
             total_elapsed = (time.perf_counter() - t0) * 1000
