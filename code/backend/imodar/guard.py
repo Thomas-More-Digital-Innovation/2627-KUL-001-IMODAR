@@ -13,6 +13,8 @@ from sqlglot import exp
 from sqlglot.errors import OptimizeError, ParseError
 from sqlglot.optimizer.qualify import qualify
 
+from .access import AccessScope, Schema, apply_scope, scoped_schema
+
 DIALECT = "duckdb"
 
 # Statement / clause node types that must never appear anywhere in the tree.
@@ -108,8 +110,27 @@ def _concept_literals(tree: exp.Expression) -> set[int]:
     return found
 
 
-def validate(sql: str, schema: dict[str, dict[str, dict[str, str]]], known_concepts: KnownConcepts) -> GuardReport:
-    """Validate model SQL. ``known_concepts`` is a set, or a lookup returning which of the given ids exist."""
+def _hidden_columns(tree: exp.Expression, schema: Schema, visible: Schema, tables: list[str]) -> list[str]:
+    """Referenced columns that exist in a used table but are hidden from this user."""
+    hidden: set[str] = set()
+    for name in tables:
+        s, t = name.split(".", 1)
+        hidden |= set(schema.get(s, {}).get(t, {})) - set(visible.get(s, {}).get(t, {}))
+    return sorted({c.name for c in tree.find_all(exp.Column) if c.name in hidden})
+
+
+def validate(
+    sql: str,
+    schema: Schema,
+    known_concepts: KnownConcepts,
+    scope: AccessScope | None = None,
+) -> GuardReport:
+    """Validate model SQL. ``known_concepts`` is a set, or a lookup returning which of the given ids exist.
+
+    With a ``scope`` the SQL is checked against the columns the user may see and, once every check has
+    passed, rewritten so it can only read the user's studies, fields, concepts and modalities.
+    """
+    full_schema, schema = schema, scoped_schema(schema, scope)
     rep = GuardReport(ok=True, sql=sql.strip().rstrip(";").strip())
     if not rep.sql:
         return rep.fail("non-empty", "empty query")
@@ -144,6 +165,11 @@ def validate(sql: str, schema: dict[str, dict[str, dict[str, str]]], known_conce
     by_name: dict[str, list[str]] = {}
     for s, t in allowed:
         by_name.setdefault(t, []).append(s)
+    # CTE names are resolved per scope, but the access scope rewrite cannot tell which reference is the CTE,
+    # so a CTE shadowing a warehouse table could reach unscoped rows.
+    shadowing = sorted(cte_names & set(by_name))
+    if shadowing:
+        return rep.fail("tables", f"CTE name(s) {shadowing} shadow warehouse tables; rename them")
     used = set()
     for t in tree.find_all(exp.Table):
         if not isinstance(t.this, exp.Identifier):  # table function in FROM (e.g. range(), read_csv())
@@ -177,6 +203,8 @@ def validate(sql: str, schema: dict[str, dict[str, dict[str, str]]], known_conce
         )
         rep.passed("columns", "all column references resolve against the warehouse schema")
     except OptimizeError as e:
+        if hidden := _hidden_columns(tree, full_schema, schema, rep.tables):
+            return rep.fail("columns", f"column(s) {hidden} are not available at your access level")
         return rep.fail("columns", str(e))
     except Exception as e:  # noqa: BLE001 - qualifier can choke on exotic syntax; be strict
         return rep.fail("columns", f"could not verify column references ({type(e).__name__}: {e})")
@@ -189,6 +217,15 @@ def validate(sql: str, schema: dict[str, dict[str, dict[str, str]]], known_conce
         return rep.fail("concept ids", f"concept_id(s) {unknown} do not exist in omop.concept")
     rep.concept_ids = sorted(lits)
     rep.passed("concept ids", f"{len(lits)} literal concept id(s), all exist" if lits else "none used")
+
+    # 7. access scope: last, so every earlier check judged the SQL the model wrote
+    if scope is not None:
+        tree = apply_scope(tree, full_schema, scope)
+        if scope.studies is None:
+            rep.passed("access scope", "administrator: every study and field")
+        else:
+            studies = ", ".join(sorted(scope.study_ids or ())) or "none"
+            rep.passed("access scope", f"limited to granted studies ({studies}) and visible fields")
 
     rep.sql = tree.sql(dialect=DIALECT, pretty=True)
     return rep

@@ -5,7 +5,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field, StringConstraints
 
-from ..db.models import ImportStatus, Role
+from ..db.models import ImportStatus, Role, UserStatus
 from ..ingest.manifest import StudyManifest, StudyMetadata
 
 
@@ -289,3 +289,69 @@ class MappingNote(BaseModel):
 class SuggestionResponse(BaseModel):
     options: dict[str, Any]
     notes: dict[str, MappingNote] = Field(description="Per column or analyte: why it was suggested.")
+
+
+AccessLevel = Annotated[int, Field(ge=1, le=6)]
+FieldKind = Literal["column", "concept", "modality"]
+
+
+class ManagedUser(BaseModel):
+    id: int
+    email: str
+    full_name: str
+    role: Role
+    status: UserStatus
+    access_level: int | None = Field(description="Per-user override of the role's level; null follows the role.")
+    effective_level: int
+    study_ids: list[str] = Field(description="Studies granted to this user personally.")
+    role_study_ids: list[str] = Field(
+        description="Studies the user can access through their role; administrators can always access every study."
+    )
+
+
+class UpdateUserRequest(BaseModel):
+    role: Role
+    status: UserStatus
+    access_level: AccessLevel | None = None
+
+
+class StudyGrantsRequest(BaseModel):
+    study_ids: list[str] = Field(max_length=500)
+
+
+class RoleLevel(BaseModel):
+    role: Role
+    level: AccessLevel
+
+
+class RoleLevelsRequest(BaseModel):
+    levels: list[RoleLevel]
+
+
+class RoleStudies(BaseModel):
+    role: Role
+    study_ids: list[str] = Field(description="Every user with this role can query these studies.")
+
+
+class StudyField(BaseModel):
+    key: str = Field(description="'column:<schema>.<table>.<column>', 'concept:<concept_id>' or 'modality:<name>'.")
+    kind: FieldKind
+    label: str
+    default_level: int = Field(description="Required level used when the study sets none.")
+    level: int | None = Field(
+        description="Access level required to see this field in this study; null uses default_level."
+    )
+
+
+class StudyFieldsResponse(BaseModel):
+    study_id: str
+    fields: list[StudyField]
+
+
+class FieldSetting(BaseModel):
+    key: str = Field(max_length=200)
+    level: AccessLevel | None = None
+
+
+class UpdateStudyFieldsRequest(BaseModel):
+    fields: list[FieldSetting] = Field(max_length=5000, description="Replaces the settings of the listed fields only.")

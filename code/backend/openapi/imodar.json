@@ -454,6 +454,445 @@
         }
       }
     },
+    "/api/admin/users": {
+      "get": {
+        "tags": [
+          "access"
+        ],
+        "summary": "List Users",
+        "description": "List every account with its role, level and study grants.",
+        "operationId": "list_users_api_admin_users_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ManagedUser"
+                  },
+                  "type": "array",
+                  "title": "Response List Users Api Admin Users Get"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated"
+          },
+          "403": {
+            "description": "Not an administrator"
+          }
+        }
+      }
+    },
+    "/api/admin/users/{user_id}": {
+      "put": {
+        "tags": [
+          "access"
+        ],
+        "summary": "Update User",
+        "description": "Change a user's role, status or level override; the last active administrator cannot be demoted.",
+        "operationId": "update_user_api_admin_users__user_id__put",
+        "parameters": [
+          {
+            "name": "user_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "User Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateUserRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagedUser"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated"
+          },
+          "403": {
+            "description": "Not an administrator"
+          },
+          "404": {
+            "description": "Unknown user"
+          },
+          "409": {
+            "description": "Last admin"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/users/{user_id}/studies": {
+      "put": {
+        "tags": [
+          "access"
+        ],
+        "summary": "Set User Studies",
+        "description": "Replace the studies a user may query.",
+        "operationId": "set_user_studies_api_admin_users__user_id__studies_put",
+        "parameters": [
+          {
+            "name": "user_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "User Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StudyGrantsRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagedUser"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated"
+          },
+          "403": {
+            "description": "Not an administrator"
+          },
+          "404": {
+            "description": "Unknown user or study"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/role-levels": {
+      "get": {
+        "tags": [
+          "access"
+        ],
+        "summary": "List Role Levels",
+        "description": "The access level of each role.",
+        "operationId": "list_role_levels_api_admin_role_levels_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/RoleLevel"
+                  },
+                  "type": "array",
+                  "title": "Response List Role Levels Api Admin Role Levels Get"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated"
+          },
+          "403": {
+            "description": "Not an administrator"
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "access"
+        ],
+        "summary": "Set Role Levels",
+        "description": "Change role levels; the admin role always keeps full access.",
+        "operationId": "set_role_levels_api_admin_role_levels_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RoleLevelsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/RoleLevel"
+                  },
+                  "type": "array",
+                  "title": "Response Set Role Levels Api Admin Role Levels Put"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated"
+          },
+          "403": {
+            "description": "Not an administrator"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/role-studies": {
+      "get": {
+        "tags": [
+          "access"
+        ],
+        "summary": "List Role Studies",
+        "description": "The studies granted to each non-admin role.",
+        "operationId": "list_role_studies_api_admin_role_studies_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/RoleStudies"
+                  },
+                  "type": "array",
+                  "title": "Response List Role Studies Api Admin Role Studies Get"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated"
+          },
+          "403": {
+            "description": "Not an administrator"
+          }
+        }
+      }
+    },
+    "/api/admin/role-studies/{role}": {
+      "put": {
+        "tags": [
+          "access"
+        ],
+        "summary": "Set Role Studies",
+        "description": "Replace the studies every user with this role may query; administrators always have every study.",
+        "operationId": "set_role_studies_api_admin_role_studies__role__put",
+        "parameters": [
+          {
+            "name": "role",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Role"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StudyGrantsRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoleStudies"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated"
+          },
+          "403": {
+            "description": "Not an administrator"
+          },
+          "404": {
+            "description": "Unknown study"
+          },
+          "422": {
+            "description": "Admin role"
+          }
+        }
+      }
+    },
+    "/api/admin/studies/{study_id}/fields": {
+      "get": {
+        "tags": [
+          "access"
+        ],
+        "summary": "Get Study Fields",
+        "description": "The study's columns, concepts and modalities with their required access level.",
+        "operationId": "get_study_fields_api_admin_studies__study_id__fields_get",
+        "parameters": [
+          {
+            "name": "study_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Study Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StudyFieldsResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated"
+          },
+          "403": {
+            "description": "Not an administrator"
+          },
+          "404": {
+            "description": "Unknown study"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "access"
+        ],
+        "summary": "Set Study Fields",
+        "description": "Set the required access level for the listed fields of one study.",
+        "operationId": "set_study_fields_api_admin_studies__study_id__fields_put",
+        "parameters": [
+          {
+            "name": "study_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Study Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateStudyFieldsRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StudyFieldsResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated"
+          },
+          "403": {
+            "description": "Not an administrator"
+          },
+          "404": {
+            "description": "Unknown study or field"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/admin/studies": {
       "get": {
         "tags": [
@@ -2012,6 +2451,33 @@
         ],
         "title": "EnrolmentResponse"
       },
+      "FieldSetting": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "maxLength": 200,
+            "title": "Key"
+          },
+          "level": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 6.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Level"
+          }
+        },
+        "type": "object",
+        "required": [
+          "key"
+        ],
+        "title": "FieldSetting"
+      },
       "FileEntry": {
         "properties": {
           "file_id": {
@@ -2371,6 +2837,73 @@
         ],
         "title": "LoginResponse"
       },
+      "ManagedUser": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "email": {
+            "type": "string",
+            "title": "Email"
+          },
+          "full_name": {
+            "type": "string",
+            "title": "Full Name"
+          },
+          "role": {
+            "$ref": "#/components/schemas/Role"
+          },
+          "status": {
+            "$ref": "#/components/schemas/UserStatus"
+          },
+          "access_level": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Access Level",
+            "description": "Per-user override of the role's level; null follows the role."
+          },
+          "effective_level": {
+            "type": "integer",
+            "title": "Effective Level"
+          },
+          "study_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Study Ids",
+            "description": "Studies granted to this user personally."
+          },
+          "role_study_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Role Study Ids",
+            "description": "Studies the user can access through their role; administrators can always access every study."
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "email",
+          "full_name",
+          "role",
+          "status",
+          "access_level",
+          "effective_level",
+          "study_ids",
+          "role_study_ids"
+        ],
+        "title": "ManagedUser"
+      },
       "MappingNote": {
         "properties": {
           "confidence": {
@@ -2647,6 +3180,62 @@
         ],
         "title": "Role"
       },
+      "RoleLevel": {
+        "properties": {
+          "role": {
+            "$ref": "#/components/schemas/Role"
+          },
+          "level": {
+            "type": "integer",
+            "maximum": 6.0,
+            "minimum": 1.0,
+            "title": "Level"
+          }
+        },
+        "type": "object",
+        "required": [
+          "role",
+          "level"
+        ],
+        "title": "RoleLevel"
+      },
+      "RoleLevelsRequest": {
+        "properties": {
+          "levels": {
+            "items": {
+              "$ref": "#/components/schemas/RoleLevel"
+            },
+            "type": "array",
+            "title": "Levels"
+          }
+        },
+        "type": "object",
+        "required": [
+          "levels"
+        ],
+        "title": "RoleLevelsRequest"
+      },
+      "RoleStudies": {
+        "properties": {
+          "role": {
+            "$ref": "#/components/schemas/Role"
+          },
+          "study_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Study Ids",
+            "description": "Every user with this role can query these studies."
+          }
+        },
+        "type": "object",
+        "required": [
+          "role",
+          "study_ids"
+        ],
+        "title": "RoleStudies"
+      },
       "SessionsResponse": {
         "properties": {
           "sessions": {
@@ -2716,6 +3305,92 @@
           "modalities"
         ],
         "title": "Study"
+      },
+      "StudyField": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "title": "Key",
+            "description": "'column:<schema>.<table>.<column>', 'concept:<concept_id>' or 'modality:<name>'."
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "column",
+              "concept",
+              "modality"
+            ],
+            "title": "Kind"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "default_level": {
+            "type": "integer",
+            "title": "Default Level",
+            "description": "Required level used when the study sets none."
+          },
+          "level": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Level",
+            "description": "Access level required to see this field in this study; null uses default_level."
+          }
+        },
+        "type": "object",
+        "required": [
+          "key",
+          "kind",
+          "label",
+          "default_level",
+          "level"
+        ],
+        "title": "StudyField"
+      },
+      "StudyFieldsResponse": {
+        "properties": {
+          "study_id": {
+            "type": "string",
+            "title": "Study Id"
+          },
+          "fields": {
+            "items": {
+              "$ref": "#/components/schemas/StudyField"
+            },
+            "type": "array",
+            "title": "Fields"
+          }
+        },
+        "type": "object",
+        "required": [
+          "study_id",
+          "fields"
+        ],
+        "title": "StudyFieldsResponse"
+      },
+      "StudyGrantsRequest": {
+        "properties": {
+          "study_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 500,
+            "title": "Study Ids"
+          }
+        },
+        "type": "object",
+        "required": [
+          "study_ids"
+        ],
+        "title": "StudyGrantsRequest"
       },
       "StudyImportResponse": {
         "properties": {
@@ -2995,6 +3670,53 @@
         ],
         "title": "UpdateProfileRequest"
       },
+      "UpdateStudyFieldsRequest": {
+        "properties": {
+          "fields": {
+            "items": {
+              "$ref": "#/components/schemas/FieldSetting"
+            },
+            "type": "array",
+            "maxItems": 5000,
+            "title": "Fields",
+            "description": "Replaces the settings of the listed fields only."
+          }
+        },
+        "type": "object",
+        "required": [
+          "fields"
+        ],
+        "title": "UpdateStudyFieldsRequest"
+      },
+      "UpdateUserRequest": {
+        "properties": {
+          "role": {
+            "$ref": "#/components/schemas/Role"
+          },
+          "status": {
+            "$ref": "#/components/schemas/UserStatus"
+          },
+          "access_level": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 6.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Access Level"
+          }
+        },
+        "type": "object",
+        "required": [
+          "role",
+          "status"
+        ],
+        "title": "UpdateUserRequest"
+      },
       "UploadedFile": {
         "properties": {
           "id": {
@@ -3028,6 +3750,15 @@
           "uploaded_at"
         ],
         "title": "UploadedFile"
+      },
+      "UserStatus": {
+        "type": "string",
+        "enum": [
+          "invited",
+          "active",
+          "suspended"
+        ],
+        "title": "UserStatus"
       },
       "ValidationError": {
         "properties": {

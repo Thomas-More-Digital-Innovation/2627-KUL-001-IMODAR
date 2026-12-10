@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { mockAccess } from './access-mocks';
 import { signIn } from './sign-in';
 
 test.beforeEach(({ page }) => signIn(page));
@@ -13,18 +14,19 @@ test('user menu leads to settings', async ({ page }) => {
 });
 
 test('admin filters users and opens the edit dialog', async ({ page }) => {
+  await mockAccess(page);
   await page.goto('/admin/users');
-  await page.getByLabel('Filter by status').selectOption('Suspended');
-  await expect(page.getByText('Showing 1 of 4 users')).toBeVisible();
-  await page.getByRole('button', { name: 'Edit' }).click();
+  await page.getByLabel('Filter by role').selectOption('intern');
+  await expect(page.getByText('Showing 1 of 3 users')).toBeVisible();
+  await page.getByRole('button', { name: 'Edit ian@example.com' }).click();
   const dialog = page.getByRole('dialog', { name: 'Edit user' });
-  await expect(dialog.getByLabel('Email address')).toHaveValue('john.doe4@example.com');
+  await expect(dialog.getByRole('combobox', { name: /^Role/ })).toHaveValue('intern');
   await page.keyboard.press('Escape');
   await expect(dialog).toBeHidden();
 });
 
 test('admin reaches studies and resource access', async ({ page }) => {
-  await page.route('**/api/admin/studies', (route) => route.fulfill({ json: [] }));
+  await mockAccess(page);
   await page.goto('/admin/users');
   await page.getByRole('link', { name: 'Studies' }).click();
   await expect(page.getByRole('heading', { name: 'Studies' })).toBeVisible();

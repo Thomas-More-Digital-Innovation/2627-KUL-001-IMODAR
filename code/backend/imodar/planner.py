@@ -5,11 +5,13 @@ from __future__ import annotations
 import json
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import Any
 
 import pandas as pd
 
 from . import config
+from .access import AccessScope, Schema, scoped_schema
 from .concepts import ConceptHit, ConceptIndex, Resolution, ValueHit, candidate_mentions
 from .conversation import Turn, format_history, recent
 from .engine import ExecResult, Warehouse
@@ -70,16 +72,29 @@ class PlanResult:
     attempts: list[PlanAttempt] = field(default_factory=list)
 
 
-def format_schema_prompt(wh: Warehouse, value_profiles: dict[str, list]) -> str:
-    """Build a concise, structured markdown representation of tables, columns, and data types."""
+def format_schema_prompt(
+    schema: Schema, value_profiles: dict[str, list], study_ids: frozenset[str] | None = None
+) -> str:
+    """Build a concise, structured markdown representation of tables, columns, and data types.
+
+    Columns missing from ``schema`` are left out, so a scoped schema never shows hidden columns.
+    """
     lines: list[str] = ["### Warehouse Schema & Tables:"]
+    if study_ids is not None:
+        granted = ", ".join(f"'{s}'" for s in sorted(study_ids)) or "none"
+        lines.append(
+            f"The user may only query these studies: {granted}. Rows of other studies are never returned, "
+            "and only the columns listed below are available."
+        )
     for full_name, table_info in TABLES.items():
         schema_name, tbl_name = full_name.split(".", 1)
-        actual_cols = wh.schema.get(schema_name, {}).get(tbl_name, {})
+        actual_cols = schema.get(schema_name, {}).get(tbl_name, {})
         lines.append(f"\n#### Table: `{full_name}`")
         lines.append(f"Description: {table_info.get('doc', '')}")
         lines.append("Columns:")
         for col, doc in table_info.get("columns", {}).items():
+            if actual_cols and col not in actual_cols:
+                continue
             dtype = actual_cols.get(col, "UNKNOWN")
             vp = value_profiles.get(f"{full_name}.{col}")
             sample = f" [Allowed values: {', '.join(repr(v) for v in vp[:12])}]" if vp else ""
@@ -182,16 +197,23 @@ class QueryPlanner:
         self.wh = wh
         self.llm = llm
         self.concept_index = concept_index
-        self.value_profiles = wh.value_profile()
         # Looked up per query: with the standard vocabularies there are millions of concepts.
         self.known_concepts = self._existing_concepts
-        self.schema_prompt = format_schema_prompt(wh, self.value_profiles)
+        # Profiling runs a query per text column, so each scope's prompt is built once.
+        self.schema_prompt_for = lru_cache(maxsize=64)(self._schema_prompt)
+        self.schema_prompt = self.schema_prompt_for(None)
+
+    def _schema_prompt(self, scope: AccessScope | None) -> str:
+        profile = self.wh.value_profile(scope=scope)
+        return format_schema_prompt(scoped_schema(self.wh.schema, scope), profile, scope.study_ids if scope else None)
 
     def _existing_concepts(self, ids: set[int]) -> set[int]:
         frame = self.wh.query_df("SELECT concept_id FROM omop.concept WHERE concept_id IN ?", [sorted(ids)])
         return set(frame.concept_id.astype(int))
 
-    def extract_and_resolve(self, question: str, history: Sequence[Turn] = ()) -> list[Resolution]:
+    def extract_and_resolve(
+        self, question: str, history: Sequence[Turn] = (), scope: AccessScope | None = None
+    ) -> list[Resolution]:
         """Resolve mentions in the question using candidate n-grams against the concept index.
 
         A follow-up often names its entities only in the turn before ("and in women?"), so that turn's
@@ -200,7 +222,7 @@ class QueryPlanner:
         candidates = candidate_mentions(question)
         if previous := recent(history)[-1:]:
             candidates += candidate_mentions(previous[0].question)
-        resolutions = self.concept_index.resolve(candidates)
+        resolutions = self.concept_index.resolve(candidates, scope=scope)
         # Keep resolutions that actually found a concept or value
         meaningful = [r for r in resolutions if r.concepts or r.values]
         return meaningful
@@ -212,9 +234,11 @@ class QueryPlanner:
         temperature: float = 0.0,
         think: bool | None = None,
         history: Sequence[Turn] = (),
+        scope: AccessScope | None = None,
     ) -> PlanResult:
+        """Plan, validate and dry-run SQL; with a ``scope`` the model only sees, and the SQL only reads, what the user may."""
         # Step 1: Semantic Entity Resolution
-        resolutions = self.extract_and_resolve(question, history)
+        resolutions = self.extract_and_resolve(question, history, scope)
         concepts_prompt = format_concepts_prompt(resolutions)
         earlier = format_history(history, include_sql=True)
         context = f"{earlier}\n\nCurrent follow-up question" if earlier else "User Question"
@@ -225,7 +249,7 @@ class QueryPlanner:
 
 {concepts_prompt}
 
-{self.schema_prompt}
+{self.schema_prompt_for(scope)}
 
 Generate a deterministic execution plan and SQL query formatted as the required JSON schema.
 """
@@ -266,7 +290,7 @@ Generate a deterministic execution plan and SQL query formatted as the required 
                 )
 
             # Step 2: AST Guardrail validation
-            guard_report = validate(query_str, self.wh.schema, self.known_concepts)
+            guard_report = validate(query_str, self.wh.schema, self.known_concepts, scope)
             attempt.guard_report = guard_report
 
             if not guard_report.ok:

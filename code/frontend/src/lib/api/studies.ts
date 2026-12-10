@@ -1,4 +1,4 @@
-import { json, request } from './http.ts';
+import { adminCall as call, json } from './http.ts';
 import { uploadFile } from './upload.ts';
 import type { components } from './schema';
 
@@ -17,15 +17,6 @@ export type UploadedFile = Schemas['UploadedFile'];
 export type CreateStudyImport = Schemas['CreateStudyImportRequest'];
 export type Suggestion = Schemas['SuggestionResponse'];
 export type MappingNote = Schemas['MappingNote'];
-
-async function call<T>(
-  path: string,
-  init: RequestInit = {},
-  fetcher: typeof fetch = fetch,
-): Promise<T> {
-  const response = await request(`/api/admin/${path}`, 'The request failed.', init, fetcher);
-  return response.status === 204 ? (undefined as T) : response.json();
-}
 
 /** Study import administration: drafts, uploads, mapping, dry runs and imports. */
 export const studies = {
@@ -52,7 +43,7 @@ export const studies = {
       json({ options }),
     ),
   saveManifest: (id: number, manifest: StudyManifest) =>
-    call<StudyImport>(`study-imports/${id}/manifest`, { ...json(manifest), method: 'PUT' }),
+    call<StudyImport>(`study-imports/${id}/manifest`, json(manifest, 'PUT')),
   dryRun: (id: number) => call<DryRun>(`study-imports/${id}/dry-run`, { method: 'POST' }),
   run: (id: number) => call<StudyImport>(`study-imports/${id}/run`, { method: 'POST' }),
   reopen: (id: number) => call<StudyImport>(`study-imports/${id}/reopen`, { method: 'POST' }),
