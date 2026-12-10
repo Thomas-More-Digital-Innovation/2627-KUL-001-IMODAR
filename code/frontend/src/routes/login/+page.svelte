@@ -71,11 +71,7 @@
 <svelte:head><title>Sign in · IMODAR</title></svelte:head>
 <main class="grid min-h-screen grid-cols-2 max-[801px]:grid-cols-1">
   <div class="relative overflow-hidden bg-navy max-[801px]:hidden">
-    <img
-      class="absolute top-[-2.5%] left-[-23.6%] w-[156.4%] max-w-none origin-[52.3%_47.8%] rotate-[-85.85deg]"
-      src="/images/dna.png"
-      alt=""
-    />
+    <img class="absolute inset-0 size-full object-cover" src="/images/dna.svg" alt="" />
     <Logo class="absolute top-[18px] left-6 text-white" />
   </div>
   <form
