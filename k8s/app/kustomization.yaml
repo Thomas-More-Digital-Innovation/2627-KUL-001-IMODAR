@@ -12,4 +12,4 @@ images:
   - name: ghcr.io/thomas-more-digital-innovation/2627-kul-001-imodar/backend
     newTag: 054657a51839bf978d83ec9bc6f7f631485fc311
   - name: ghcr.io/thomas-more-digital-innovation/2627-kul-001-imodar/frontend
-    newTag: 7fe0d7a624ad9620255fb581c2aed2f75e3a1243
+    newTag: 054657a51839bf978d83ec9bc6f7f631485fc311
