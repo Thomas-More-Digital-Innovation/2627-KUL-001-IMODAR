@@ -4,8 +4,9 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+from imodar.access import AccessScope
 from imodar.api.auth import require_user
-from imodar.api.main import app, get_pipeline, get_warehouse
+from imodar.api.main import app, get_pipeline, get_scope, get_warehouse
 from imodar.concepts import ConceptHit, Resolution
 from imodar.conversation import Turn
 from imodar.guard import validate
@@ -20,7 +21,8 @@ class StubPipeline:
     def __init__(self, warehouse):
         self.warehouse = warehouse
 
-    def run(self, question, think=None, graphs=False, history=()):
+    def run(self, question, think=None, graphs=False, history=(), scope=None):
+        self.scope = scope
         self.think = think
         self.graphs = graphs
         self.history = history
@@ -48,6 +50,7 @@ def client(warehouse):
     app.dependency_overrides[get_warehouse] = lambda: warehouse
     app.dependency_overrides[require_user] = lambda: None
     app.dependency_overrides[get_pipeline] = lambda: StubPipeline(warehouse)
+    app.dependency_overrides[get_scope] = AccessScope.unrestricted
     yield TestClient(app)
     app.dependency_overrides.clear()
 

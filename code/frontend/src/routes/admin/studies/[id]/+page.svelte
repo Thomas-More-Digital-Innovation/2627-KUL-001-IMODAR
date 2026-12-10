@@ -177,7 +177,7 @@
     <div class="flex flex-wrap items-end gap-3 text-[14px]">
       <label class="grid gap-1">
         File
-        <select class="h-11 rounded-lg border border-field bg-white px-3" bind:value={newFile}>
+        <select class="h-11 rounded-lg border border-field bg-white pl-3" bind:value={newFile}>
           <option value={null}>Choose a file…</option>
           {#each files as file (file.id)}<option value={file.id}>{file.file_name}</option>{/each}
         </select>
@@ -185,7 +185,7 @@
       <label class="grid gap-1">
         Read as
         <select
-          class="h-11 rounded-lg border border-field bg-white px-3"
+          class="h-11 rounded-lg border border-field bg-white pl-3"
           bind:value={newImporter}
           disabled={newFile === null}
         >

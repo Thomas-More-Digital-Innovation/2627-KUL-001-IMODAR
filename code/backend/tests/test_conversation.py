@@ -50,7 +50,7 @@ class RecordingIndex:
     def __init__(self):
         self.mentions = []
 
-    def resolve(self, mentions):
+    def resolve(self, mentions, scope=None):
         self.mentions = mentions
         return [Resolution(mention, [], []) for mention in mentions]
 

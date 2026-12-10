@@ -33,6 +33,12 @@
   :is(button, select):disabled {
     @apply cursor-not-allowed opacity-55;
   }
+  select {
+    /* Native select arrows ignore padding-right and sit flush against the border. */
+    @apply appearance-none bg-no-repeat pr-9;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6' fill='none'%3E%3Cpath d='M1 1L5 5L9 1' stroke='%2317373e' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+    background-position: right 0.625rem center;
+  }
   :focus-visible {
     @apply outline-2 outline-offset-2 outline-link;
   }
