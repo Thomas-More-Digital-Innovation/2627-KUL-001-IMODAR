@@ -10,6 +10,6 @@ resources:
 # Tags are committed by the CD workflows.
 images:
   - name: ghcr.io/thomas-more-digital-innovation/2627-kul-001-imodar/backend
-    newTag: 7fe0d7a624ad9620255fb581c2aed2f75e3a1243
+    newTag: 6b9257ee03a71f1b40b85a2f96fde68ff50108b6
   - name: ghcr.io/thomas-more-digital-innovation/2627-kul-001-imodar/frontend
     newTag: 7fe0d7a624ad9620255fb581c2aed2f75e3a1243
