@@ -1,9 +1,9 @@
 """Public HTTP contracts; the frontend types are generated from these models."""
 
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints
 
 from ..db.models import ImportStatus, Role
 from ..ingest.manifest import StudyManifest, StudyMetadata
@@ -127,11 +127,33 @@ class CurrentUser(BaseModel):
     email: str
     full_name: str
     role: Role
+    avatar_url: str | None = Field(description="Changes whenever the photo changes, so it can be cached.")
+
+
+class ActiveSession(BaseModel):
+    id: int
+    user_agent: str | None
+    created_at: datetime
+    expires_at: datetime
+    current: bool
+
+
+class SessionsResponse(BaseModel):
+    sessions: list[ActiveSession]
 
 
 class ChangePasswordRequest(BaseModel):
     current_password: str = Field(max_length=128)
     new_password: str = Field(min_length=12, max_length=128)
+
+
+class UpdateProfileRequest(BaseModel):
+    full_name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+    email: Annotated[
+        str,
+        StringConstraints(strip_whitespace=True, to_lower=True, max_length=320, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$"),
+    ]
+    current_password: str | None = Field(default=None, max_length=128, description="Required to change the email.")
 
 
 class CreateStudyImportRequest(StudyMetadata):

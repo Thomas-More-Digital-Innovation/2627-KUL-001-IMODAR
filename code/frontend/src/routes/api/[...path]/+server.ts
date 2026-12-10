@@ -17,6 +17,8 @@ const proxy: RequestHandler = async ({ params, request, url }) => {
       headers: {
         'content-type': request.headers.get('content-type') ?? 'application/json',
         cookie: request.headers.get('cookie') ?? '',
+        // Shown in the list of signed-in devices.
+        'user-agent': request.headers.get('user-agent') ?? '',
       },
       // Streamed, not buffered: vocabulary uploads are gigabytes.
       body: request.method === 'GET' ? undefined : request.body,
