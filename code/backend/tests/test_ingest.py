@@ -127,6 +127,39 @@ def test_colliding_patient_ids_within_a_study_are_rejected(monkeypatch):
         ctx.person("P2")
 
 
+def test_add_measurement_normalises_duration_to_months_and_keeps_raw():
+    ctx = ImportContext(study_id="S", concept_ids={100}, concept_codes={})
+    weeks = parse_number("52")
+    ctx.add_measurement(
+        person_id=1,
+        concept_id=100,
+        source="PFS_weeks",
+        number=weeks,
+        unit="weeks",
+        modality="clinical",
+        value_type="duration",
+    )
+    unknown = parse_number("10")
+    ctx.add_measurement(
+        person_id=1,
+        concept_id=100,
+        source="Other_dur",
+        number=unknown,
+        unit="fortnights",
+        modality="clinical",
+        value_type="duration",
+    )
+
+    converted, unchanged = ctx.measurements
+    assert converted["value_as_number"] == 11.96
+    assert converted["unit_source_value"] == "months"
+    assert converted["value_source_value"] == "52"
+    assert weeks.value == 52.0  # caller's ParsedNumber is not mutated
+    assert unchanged["value_as_number"] == 10.0
+    assert unchanged["unit_source_value"] == "fortnights"
+    assert unchanged["value_source_value"] == "10"
+
+
 def test_invalid_mapping_is_rejected():
     with pytest.raises(ValueError, match="needs a concept"):
         StudyManifest.model_validate(

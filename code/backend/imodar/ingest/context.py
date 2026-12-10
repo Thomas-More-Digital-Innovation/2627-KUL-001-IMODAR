@@ -7,7 +7,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from .values import IngestError, ParsedNumber, normalise_patient_ids, person_id_for
+from .values import IngestError, ParsedNumber, duration_in_months, normalise_patient_ids, person_id_for
 
 LogLevel = Literal["INFO", "WARN", "ERROR"]
 GENDER_CONCEPTS = {"M": 8507, "F": 8532}
@@ -181,6 +181,11 @@ class ImportContext:
         specimen: str | None = None,
         timepoint: str | None = None,
     ) -> None:
+        value = number.value
+        if value_type == "duration" and value is not None:
+            converted = duration_in_months(value, unit)
+            if converted is not None:
+                value, unit = converted, "months"
         self.measurements.append(
             dict(
                 person_id=person_id,
@@ -188,7 +193,7 @@ class ImportContext:
                 measurement_concept_id=self.concept(concept_id),
                 measurement_source_value=source,
                 measurement_date=date,
-                value_as_number=number.value,
+                value_as_number=value,
                 value_source_value=number.raw,
                 operator=number.operator,
                 range_flag=number.flag,
