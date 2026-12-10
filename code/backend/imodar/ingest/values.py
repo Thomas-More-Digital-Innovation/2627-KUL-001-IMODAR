@@ -14,6 +14,13 @@ import pandas as pd
 NULL_TOKENS = {"", "nvt", "n/a", "na", "nan", "none", "-", "--", "nd", "n.d."}
 _HASHED_ID_BASE = 10**15
 _HASHED_ID_SPAN = 8 * 10**15
+_DAYS_PER_MONTH = 30.4375  # 365.25 / 12, average month length over a 4-year leap cycle
+_DURATION_TO_MONTHS: dict[str, float] = {
+    **dict.fromkeys(("day", "days", "d", "dag", "dagen"), 1 / _DAYS_PER_MONTH),
+    **dict.fromkeys(("week", "weeks", "wk", "wks", "w", "weken"), 7 / _DAYS_PER_MONTH),
+    **dict.fromkeys(("month", "months", "mo", "mth", "maand", "maanden"), 1.0),
+    **dict.fromkeys(("year", "years", "yr", "yrs", "y", "jaar", "jaren"), 12.0),
+}
 
 
 class IngestError(Exception):
@@ -72,6 +79,13 @@ def parse_number(value: Any) -> ParsedNumber:
         return ParsedNumber(float(rest), operator, flag, raw)
     except ValueError:
         return ParsedNumber(None, operator, "unparseable", raw)
+
+
+def duration_in_months(value: float, unit: str | None) -> float | None:
+    if not unit:
+        return None
+    factor = _DURATION_TO_MONTHS.get(unit.strip().lower())
+    return None if factor is None else round(value * factor, 2)
 
 
 def to_date(value: Any) -> dt.date | None:

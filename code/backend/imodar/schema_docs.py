@@ -89,7 +89,7 @@ TABLES: dict[str, dict] = {
             "value_source_value": "Raw string exactly as in the source file.",
             "operator": "'=' normally; '<' below / '>' above detection range.",
             "range_flag": "NULL | below_range | above_range | extrapolated (value outside standard curve, still numeric).",
-            "unit_source_value": "Unit, e.g. pg/mL, U/mL, mg/L, kg, months, AU, log2(AU), ratio.",
+            "unit_source_value": "Unit, e.g. pg/mL, U/mL, mg/L, kg, months, AU, log2(AU), ratio. Rows with value_type 'duration' are always stored in months (converted at import; the original is in value_source_value).",
             "value_type": "value | concentration (Luminex) | intensity | log2_intensity | fold_change_vs_diagnosis (mass spec) | duration | percentage.",
             "modality": "clinical | luminex | mass_spec.",
             "specimen_source_value": "FK omop.specimen.specimen_source_value (for assay data).",
