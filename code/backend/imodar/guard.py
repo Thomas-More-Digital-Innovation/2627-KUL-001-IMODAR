@@ -5,6 +5,7 @@ single, read-only SELECT over whitelisted tables/columns using known concept IDs
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 import sqlglot
@@ -87,7 +88,28 @@ def _func_name(node: exp.Func) -> str:
         return type(node).__name__
 
 
-def validate(sql: str, schema: dict[str, dict[str, dict[str, str]]], known_concepts: set[int]) -> GuardReport:
+KnownConcepts = set[int] | Callable[[set[int]], set[int]]
+
+
+def _concept_literals(tree: exp.Expression) -> set[int]:
+    """Integers compared with a *concept_id column, plus anything in the site-local or gender id ranges."""
+    found: set[int] = set()
+    for node in tree.find_all(exp.EQ, exp.NEQ, exp.In):
+        sides = [node.this, *(node.expressions if isinstance(node, exp.In) else [node.expression])]
+        if any(isinstance(side, exp.Column) and side.name.lower().endswith("concept_id") for side in sides):
+            for side in sides:
+                if isinstance(side, exp.Literal) and not side.is_string and re.fullmatch(r"\d+", side.this or ""):
+                    found.add(int(side.this))
+    for lit in tree.find_all(exp.Literal):
+        if not lit.is_string and re.fullmatch(r"\d+", lit.this or ""):
+            value = int(lit.this)
+            if value >= 2_000_000_000 or value in (8507, 8532):
+                found.add(value)
+    return found
+
+
+def validate(sql: str, schema: dict[str, dict[str, dict[str, str]]], known_concepts: KnownConcepts) -> GuardReport:
+    """Validate model SQL. ``known_concepts`` is a set, or a lookup returning which of the given ids exist."""
     rep = GuardReport(ok=True, sql=sql.strip().rstrip(";").strip())
     if not rep.sql:
         return rep.fail("non-empty", "empty query")
@@ -160,13 +182,9 @@ def validate(sql: str, schema: dict[str, dict[str, dict[str, str]]], known_conce
         return rep.fail("columns", f"could not verify column references ({type(e).__name__}: {e})")
 
     # 6. concept IDs: any literal that looks like a concept id must exist (no invented ids)
-    lits = set()
-    for lit in tree.find_all(exp.Literal):
-        if not lit.is_string and re.fullmatch(r"\d+", lit.this or ""):
-            v = int(lit.this)
-            if v >= 2_000_000_000 or v in (8507, 8532):
-                lits.add(v)
-    unknown = sorted(lits - known_concepts)
+    lits = _concept_literals(tree)
+    existing = known_concepts(lits) if callable(known_concepts) and lits else known_concepts
+    unknown = sorted(lits - set(existing)) if lits else []
     if unknown:
         return rep.fail("concept ids", f"concept_id(s) {unknown} do not exist in omop.concept")
     rep.concept_ids = sorted(lits)

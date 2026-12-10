@@ -1,4 +1,4 @@
-import { json, request } from './http.ts';
+import { json, messageOf, request } from './http.ts';
 import type { components } from './schema';
 
 type Schemas = components['schemas'];
@@ -23,7 +23,10 @@ export const auth = {
     call<void>('avatar', { method: 'POST', headers: { 'content-type': file.type }, body: file }),
   removeAvatar: () => call<void>('avatar', { method: 'DELETE' }),
   changePassword: (body: Schemas['ChangePasswordRequest']) => call<void>('password', json(body)),
-  sessions: () => call<Schemas['SessionsResponse']>('sessions', {}),
+  sessions: async (fetcher: typeof fetch = fetch): Promise<Schemas['SessionsResponse']> =>
+    (
+      await request('/api/auth/sessions', 'The signed-in devices are unavailable.', {}, fetcher)
+    ).json(),
   revokeSession: (id: number) => call<void>(`sessions/${id}/revoke`),
   revokeOthers: () => call<void>('sessions/revoke-others'),
   logout: () => call<void>('logout'),
@@ -31,4 +34,15 @@ export const auth = {
 
 export async function currentUser(fetcher: typeof fetch): Promise<CurrentUser> {
   return (await request('/api/auth/me', 'Your account is unavailable.', {}, fetcher)).json();
+}
+
+/** Signed-in devices for the security settings; a failure is returned as a message, not thrown. */
+export async function loadSessions(
+  fetcher: typeof fetch,
+): Promise<{ sessions: ActiveSession[]; sessionsError: string }> {
+  try {
+    return { sessions: (await auth.sessions(fetcher)).sessions, sessionsError: '' };
+  } catch (failure) {
+    return { sessions: [], sessionsError: messageOf(failure) };
+  }
 }

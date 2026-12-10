@@ -23,14 +23,11 @@ test('admin filters users and opens the edit dialog', async ({ page }) => {
   await expect(dialog).toBeHidden();
 });
 
-test('admin confirms bulk deletion and reaches resource access', async ({ page }) => {
-  await page.goto('/admin/case-studies');
-  await page.getByLabel('Select Community health outcomes').check();
-  await page.getByLabel('Select Remote care adoption').check();
-  await page.getByTestId('bulk-actions').getByRole('button', { name: 'Delete' }).click();
-  const dialog = page.getByRole('dialog', { name: 'Delete 2 papers?' });
-  await expect(dialog.getByRole('listitem')).toHaveCount(2);
-  await dialog.getByRole('button', { name: 'Cancel' }).click();
+test('admin reaches studies and resource access', async ({ page }) => {
+  await page.route('**/api/admin/studies', (route) => route.fulfill({ json: [] }));
+  await page.goto('/admin/users');
+  await page.getByRole('link', { name: 'Studies' }).click();
+  await expect(page.getByRole('heading', { name: 'Studies' })).toBeVisible();
   await page.getByRole('link', { name: 'Resource access' }).click();
   await expect(page.getByRole('heading', { name: 'Users & Resources access' })).toBeVisible();
 });

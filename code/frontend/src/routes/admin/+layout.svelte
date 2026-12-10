@@ -7,7 +7,8 @@
   const links = [
     { href: '/admin/users', label: 'Users', icon: 'user' },
     { href: '/admin/security', label: 'Security', icon: 'shield' },
-    { href: '/admin/case-studies', label: 'Case studies', icon: 'case-study' },
+    { href: '/admin/studies', label: 'Studies', icon: 'case-study' },
+    { href: '/admin/vocabularies', label: 'Vocabularies', icon: 'book' },
     { href: '/admin/access', label: 'Resource access', icon: 'users' },
   ];
 </script>
@@ -26,7 +27,7 @@
       <a
         class="mb-3 flex h-12 items-center gap-3 rounded-lg px-2.5 text-[#576f77] aria-[current]:bg-tint aria-[current]:font-bold aria-[current]:text-brand"
         href={link.href}
-        aria-current={page.url.pathname === link.href ? 'page' : undefined}
+        aria-current={page.url.pathname.startsWith(link.href) ? 'page' : undefined}
       >
         <MaskIcon name={link.icon} class="size-[30px]" />{link.label}
       </a>

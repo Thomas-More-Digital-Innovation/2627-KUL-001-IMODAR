@@ -39,7 +39,7 @@ class Principal:
     email: str
     full_name: str
     role: Role
-    avatar_updated_at: datetime | None
+    avatar_updated_at: datetime | None = None
 
 
 def _unauthorised(detail: str) -> HTTPException:
@@ -63,6 +63,13 @@ def require_pending(request: Request, db: Db) -> tuple[UserSession, User]:
         return service.find_session(db, request.cookies.get(COOKIE), SessionStage.PENDING)
     except service.AuthError:
         raise _unauthorised("Your sign-in expired. Start again.") from None
+
+
+def require_admin(principal: Annotated[Principal, Depends(require_user)]) -> Principal:
+    """Require a fully signed-in administrator."""
+    if principal.role is not Role.ADMIN:
+        raise HTTPException(403, "Only administrators can do this.")
+    return principal
 
 
 CurrentPrincipal = Annotated[Principal, Depends(require_user)]

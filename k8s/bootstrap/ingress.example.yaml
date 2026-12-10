@@ -9,6 +9,9 @@ metadata:
     # For ingress-nginx; other controllers need their own equivalent. An analysis can take 30 minutes.
     nginx.ingress.kubernetes.io/proxy-read-timeout: "1800"
     nginx.ingress.kubernetes.io/proxy-send-timeout: "1800"
+    # Study and vocabulary uploads; keep in line with IMODAR_MAX_VOCAB_UPLOAD_MB and the frontend's BODY_SIZE_LIMIT.
+    nginx.ingress.kubernetes.io/proxy-body-size: "5g"
+    nginx.ingress.kubernetes.io/proxy-request-buffering: "off"
 spec:
   ingressClassName: "<INGRESS_CLASS>"
   rules:

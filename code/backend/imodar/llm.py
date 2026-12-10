@@ -13,29 +13,35 @@ from . import config
 class OllamaClient:
     def __init__(
         self,
-        base_url: str = config.OLLAMA_URL,
+        base_url: str = config.LLM_URL,
         model: str = config.OLLAMA_MODEL,
         timeout_s: float = config.OLLAMA_TIMEOUT_S,
         think: bool = config.OLLAMA_THINK,
+        api_style: str = config.LLM_API_STYLE,
     ):
         self.base_url = base_url.rstrip("/")
         self.model = model
         self.timeout_s = timeout_s
         self.think = think
+        self.api_style = api_style.lower()
         self._http = httpx.Client(base_url=self.base_url, timeout=self.timeout_s)
 
     def is_alive(self) -> bool:
+        path = "/v1/models" if self.api_style == "openai" else "/api/tags"
         try:
-            r = self._http.get("/api/tags", timeout=5.0)
+            r = self._http.get(path, timeout=5.0)
             return r.status_code == 200
         except Exception:
             return False
 
     def list_models(self) -> list[str]:
+        path = "/v1/models" if self.api_style == "openai" else "/api/tags"
         try:
-            r = self._http.get("/api/tags", timeout=5.0)
+            r = self._http.get(path, timeout=5.0)
             if r.status_code == 200:
                 data = r.json()
+                if self.api_style == "openai":
+                    return [m["id"] for m in data.get("data", [])]
                 return [m["name"] for m in data.get("models", [])]
         except Exception:
             pass
@@ -48,34 +54,62 @@ class OllamaClient:
         temperature: float = 0.0,
         think: bool | None = None,
     ) -> str:
-        """Call Ollama /api/chat.
+        """Call Ollama /api/chat or an OpenAI-compatible /v1/chat/completions endpoint.
 
-        If json_schema is provided, sets 'format' to enforce structured JSON output.
+        If json_schema is provided, enforces structured JSON output.
         """
-        payload: dict[str, Any] = {
-            "model": self.model,
-            "messages": messages,
-            "stream": False,
-            "options": {
-                "temperature": temperature,
-            },
-        }
-
-        # Thinking toggle (for models like qwen3 / deepseek that support it)
         use_think = self.think if think is None else think
-        payload["think"] = use_think
 
-        if json_schema is not None:
-            payload["format"] = json_schema
+        if self.api_style == "openai":
+            path = "/v1/chat/completions"
+            payload: dict[str, Any] = {
+                "model": self.model,
+                "messages": messages,
+                "stream": False,
+                "temperature": temperature,
+                # llama-server uses chat_template_kwargs for Qwen/DeepSeek thinking toggle.
+                "chat_template_kwargs": {"enable_thinking": use_think},
+            }
+            if json_schema is not None:
+                payload["response_format"] = {
+                    "type": "json_schema",
+                    "json_schema": {
+                        "name": "response",
+                        "strict": True,
+                        "schema": json_schema,
+                    },
+                }
+        else:
+            path = "/api/chat"
+            payload = {
+                "model": self.model,
+                "messages": messages,
+                "stream": False,
+                "options": {
+                    "temperature": temperature,
+                },
+                # Thinking toggle (for models like qwen3 / deepseek that support it)
+                "think": use_think,
+            }
+            if json_schema is not None:
+                payload["format"] = json_schema
 
         try:
-            resp = self._http.post("/api/chat", json=payload)
+            resp = self._http.post(path, json=payload)
             resp.raise_for_status()
             data = resp.json()
-            content = data.get("message", {}).get("content", "")
+            if self.api_style == "openai":
+                choices = data.get("choices") or []
+                content = choices[0].get("message", {}).get("content", "") if choices else ""
+            else:
+                content = data.get("message", {}).get("content", "")
             return content.strip()
+        except httpx.HTTPStatusError as e:
+            detail = e.response.text.strip()[:300]
+            suffix = f" — {detail}" if detail else ""
+            raise RuntimeError(f"LLM request failed ({self.base_url}): {e}{suffix}") from e
         except httpx.HTTPError as e:
-            raise RuntimeError(f"Ollama request failed ({self.base_url}): {e}") from e
+            raise RuntimeError(f"LLM request failed ({self.base_url}): {e}") from e
 
     def chat_json(
         self,

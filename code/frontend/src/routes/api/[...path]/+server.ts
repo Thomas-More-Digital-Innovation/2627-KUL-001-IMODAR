@@ -20,7 +20,9 @@ const proxy: RequestHandler = async ({ params, request, url }) => {
         // Shown in the list of signed-in devices.
         'user-agent': request.headers.get('user-agent') ?? '',
       },
-      body: request.method === 'GET' ? undefined : await request.arrayBuffer(),
+      // Streamed, not buffered: vocabulary uploads are gigabytes.
+      body: request.method === 'GET' ? undefined : request.body,
+      duplex: 'half',
     });
     const headers = new Headers();
     for (const name of ['content-type', 'cache-control']) {
@@ -38,4 +40,5 @@ const proxy: RequestHandler = async ({ params, request, url }) => {
 
 export const GET = proxy;
 export const POST = proxy;
+export const PUT = proxy;
 export const DELETE = proxy;

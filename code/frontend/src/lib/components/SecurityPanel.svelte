@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { invalidateAll } from '$app/navigation';
   import { auth, type ActiveSession } from '#lib/api/auth.ts';
   import { messageOf } from '#lib/api/http.ts';
   import { describeDevice } from '#lib/device.ts';
@@ -18,33 +19,20 @@
     run: () => Promise<void>;
   };
 
+  let { sessions, sessionsError }: { sessions: ActiveSession[]; sessionsError: string } = $props();
+
   let current = $state('');
   let next = $state('');
   let repeat = $state('');
   let busy = $state(false);
   let message = $state('');
   let error = $state('');
-  let sessions = $state<ActiveSession[] | null>(null);
-  let sessionsError = $state('');
   let pending = $state<Confirmation | null>(null);
   let dialogOpen = $state(false);
   let dialogError = $state('');
 
-  const others = $derived(sessions?.filter((session) => !session.current) ?? []);
+  const others = $derived(sessions.filter((session) => !session.current));
   const date = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
-
-  async function loadSessions() {
-    try {
-      sessions = (await auth.sessions()).sessions;
-      sessionsError = '';
-    } catch (cause) {
-      sessionsError = messageOf(cause);
-    }
-  }
-
-  $effect(() => {
-    void loadSessions();
-  });
 
   function ask(confirmation: Confirmation) {
     pending = confirmation;
@@ -62,7 +50,7 @@
       await pending.run();
       message = pending.success;
       dialogOpen = false;
-      await loadSessions();
+      await invalidateAll();
     } catch (cause) {
       dialogError = messageOf(cause);
     } finally {
@@ -177,8 +165,6 @@
     </div>
     {#if sessionsError}
       <div class="mt-5"><Notice role="alert">{sessionsError}</Notice></div>
-    {:else if !sessions}
-      <p class="mt-5 text-muted">Loading sessions…</p>
     {:else}
       <ul class="mt-5 grid gap-3">
         {#each sessions as session (session.id)}

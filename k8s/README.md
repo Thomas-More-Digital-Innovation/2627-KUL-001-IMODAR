@@ -41,7 +41,9 @@ Needs a default StorageClass, an ingress controller, and a network plugin that e
 
 ## Load data
 
-Warehouse (again after every rebuild):
+Standard vocabularies are loaded in the app under **Admin → Vocabularies** (an OHDSI Athena download, several GB; the `warehouse` volume needs room for two copies of the warehouse plus the unpacked download). Studies are imported under **Admin → Studies**. Uploaded files are kept on the `study-sources` volume, and the backend swaps in the updated warehouse without a restart.
+
+To copy in an existing warehouse instead (for example the one built by the PoC):
 
 ```bash
 kubectl apply -f k8s/bootstrap/warehouse-loader.yaml

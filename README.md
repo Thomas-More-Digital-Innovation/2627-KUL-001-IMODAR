@@ -12,7 +12,7 @@ Ask clinical questions across heterogeneous studies. A local LLM plans SQL, an A
 
 ## Run
 
-Requires [just](https://just.systems), uv, Node 24, Docker, Ollama (with the planner and `bge-m3` models), and a warehouse built by the PoC ingest, which is not in this repository.
+Requires [just](https://just.systems), uv, Node 24, Docker, and Ollama (with the planner and `bge-m3` models). Studies are imported by an admin under **Admin → Studies**; the first import creates an empty warehouse if there is none. Load the standard OMOP vocabularies (an OHDSI Athena download) under **Admin → Vocabularies** first, so columns map to SNOMED, LOINC and UCUM concepts.
 
 ```bash
 just install
@@ -26,6 +26,8 @@ just dev
 Open the URL Vite prints (normally <http://localhost:5173>). The first sign-in sets up two-factor authentication, which is mandatory. Seeding never changes an existing account; remove `ADMIN_PASSWORD` from `.env` afterwards.
 
 The frontend proxies `/api` to `BACKEND_URL` (default `http://127.0.0.1:8000`). Application data lives in Postgres, separate from the study warehouse. Other settings are in `code/backend/imodar/config.py`.
+
+New file formats (other machines, other exports) are importer plug-ins: one module in `code/backend/imodar/ingest/importers/`. See the docstring in `code/backend/imodar/ingest/importer.py`.
 
 ## Commands
 

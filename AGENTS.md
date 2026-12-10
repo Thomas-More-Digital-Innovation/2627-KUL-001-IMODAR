@@ -10,7 +10,7 @@ All AI agents assisting in this repository must strictly adhere to the rules bel
 
 * **No Git Commits:** AI agents may **NEVER** run `git commit`, `git push`, or modify git history/branches unless the developer explicitly allows it in the current prompt. Permission never carries over to the next prompt. Inspecting history is allowed.
 * **No Attribution:** Never add AI co-author trailers or generated-by footers to commits or pull requests.
-* **No Study Data:** This repository is public. Never commit the warehouse, source files, study manifests, participant data, internal hosts, or secrets. Tests use synthetic data only.
+* **No Study Data:** This repository is public. Never commit the warehouse, source files, study manifests, participant data, vocabulary downloads (Athena; some are licensed), internal hosts, or secrets. Tests use synthetic data only.
 * **File Length:** There is no hard limit, but notify the developer about files longer than 300 lines.
 * **DRY & Reusability:** Never duplicate functions, models, or UI components. Extract reusable logic.
 
@@ -35,7 +35,7 @@ All AI agents assisting in this repository must strictly adhere to the rules bel
 ## 4. Backend Conventions (Python / FastAPI)
 
 * **Pipeline order:** resolve entities → plan → guard → execute → synthesise. Never bypass a stage.
-* **LLM boundary:** The model plans and phrases only; it never supplies data. All model-generated SQL must pass `guard.validate` before `Warehouse.execute`.
+* **LLM boundary:** The model plans and phrases only; it never supplies data. All model-generated SQL must pass `guard.validate` before `Warehouse.execute`. During study import it may also review mapping suggestions, choosing only among the candidate concepts it is given (enforced by its output schema and re-checked); the admin reviews every suggestion before saving, and identifier columns are never sent to it.
 * **Read-only warehouse:** Keep DuckDB read-only, with external access disabled and configuration locked.
 * **Layers:** `imodar/api` holds HTTP concerns and depends on the pipeline. Pipeline modules never import from `imodar/api`.
 * **Two databases:** Postgres, through SQLAlchemy 2 (`imodar/db`), holds application data only: users, access, history. Study data stays in the DuckDB warehouse. Never mix them, and never expose Postgres to the planner or guard.
