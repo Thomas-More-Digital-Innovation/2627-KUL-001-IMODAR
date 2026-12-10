@@ -1,0 +1,109 @@
+"""Vocabulary load workflow: upload an Athena download, load it in the background, track the outcome."""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Callable
+from datetime import UTC, datetime
+from typing import BinaryIO
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from .. import config
+from ..db.models import ImportStatus, VocabularyLoad
+from ..db.session import get_engine
+from ..engine import open_read_only
+from . import storage
+from .service import ensure_warehouse, remap_imports
+from .values import IngestError
+from .vocabulary import load_vocabularies
+
+logger = logging.getLogger(__name__)
+
+
+def queue_load(db: Session, name: str, stream: BinaryIO, user_id: int | None) -> VocabularyLoad:
+    if db.scalar(
+        select(VocabularyLoad.id).where(VocabularyLoad.status.in_([ImportStatus.QUEUED, ImportStatus.RUNNING]))
+    ):
+        raise IngestError("A vocabulary load is already in progress.")
+    stored = storage.store_vocabulary(name, stream)
+    load = VocabularyLoad(
+        file_name=stored.file_name, stored_name=stored.stored_name, size_bytes=stored.size_bytes, created_by=user_id
+    )
+    db.add(load)
+    db.commit()
+    return load
+
+
+def history(db: Session, limit: int = 20) -> list[VocabularyLoad]:
+    return list(db.scalars(select(VocabularyLoad).order_by(VocabularyLoad.id.desc()).limit(limit)))
+
+
+def loaded_vocabularies() -> list[dict]:
+    """Vocabularies in the warehouse with their concept counts, including the local and PoC ones."""
+    if not config.DB_PATH.exists():
+        return []
+    with open_read_only(config.DB_PATH) as con:
+        has_table = con.execute(
+            "SELECT count(*) FROM duckdb_tables() WHERE schema_name = 'omop' AND table_name = 'vocabulary'"
+        ).fetchall()[0][0]
+        # Warehouses older than the vocabulary table get it on their next change.
+        version = (
+            "(SELECT any_value(vocabulary_version) FROM omop.vocabulary v WHERE v.vocabulary_id = c.vocabulary_id)"
+        )
+        rows = con.execute(
+            f"SELECT c.vocabulary_id, {version if has_table else 'NULL'}, count(*) FROM omop.concept c "
+            "GROUP BY c.vocabulary_id ORDER BY count(*) DESC"
+        ).fetchall()
+    return [{"vocabulary_id": r[0], "version": r[1], "concepts": r[2]} for r in rows]
+
+
+def run_load(load_id: int, after_write: Callable[[], bool]) -> None:
+    """Load a queued upload; ``after_write`` reloads the warehouse and rebuilds the search index."""
+    with Session(get_engine()) as db:
+        load = db.get(VocabularyLoad, load_id)
+        if load is None or load.status is not ImportStatus.QUEUED:
+            return
+        load.status = ImportStatus.RUNNING
+        db.commit()
+        archive = config.VOCABULARY_DIR / (load.stored_name or "")
+        try:
+            ensure_warehouse()
+            report = load_vocabularies(archive, config.DB_PATH)
+        except IngestError as error:
+            _finish(db, load, ImportStatus.FAILED, error=str(error)[:2000])
+            return
+        except Exception:
+            logger.exception("Vocabulary load %s failed", load_id)
+            _finish(db, load, ImportStatus.FAILED, error="The load failed unexpectedly; nothing was changed.")
+            return
+        finally:
+            archive.unlink(missing_ok=True)
+            load.stored_name = None
+        summary = report.summary()
+        remap_imports(db, report.remapped)
+        try:
+            summary["terminology_indexed"] = after_write()
+        except Exception:
+            logger.exception("Reloading after vocabulary load %s failed", load_id)
+            summary["terminology_indexed"] = False
+        _finish(db, load, ImportStatus.SUCCEEDED, summary=summary)
+
+
+def _finish(db: Session, load: VocabularyLoad, status: ImportStatus, **fields) -> None:
+    load.status, load.finished_at = status, datetime.now(UTC)
+    for name, value in fields.items():
+        setattr(load, name, value)
+    db.commit()
+
+
+def recover(db: Session) -> None:
+    """After a restart a queued or running load will never finish; its upload is useless."""
+    for load in db.scalars(
+        select(VocabularyLoad).where(VocabularyLoad.status.in_([ImportStatus.QUEUED, ImportStatus.RUNNING]))
+    ):
+        if load.stored_name:
+            (config.VOCABULARY_DIR / load.stored_name).unlink(missing_ok=True)
+            load.stored_name = None
+        _finish(db, load, ImportStatus.FAILED, error="The load was interrupted by a restart; upload it again.")

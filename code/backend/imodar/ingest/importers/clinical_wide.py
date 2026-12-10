@@ -2,15 +2,16 @@
 
 from __future__ import annotations
 
-import re
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 
 import pandas as pd
 from pydantic import BaseModel, Field, model_validator
 
 from ..context import ImportContext
-from ..importer import FilePreview, Importer, preview_workbook, widget
+from ..importer import FilePreview, Importer, cohort_condition_field, preview_workbook, widget
+from ..suggest import Suggester, Suggestion
+from ..suggest.clinical import suggest_clinical
 from ..values import IngestError, is_null, parse_number, to_date
 
 Target = Literal[
@@ -30,7 +31,6 @@ Target = Literal[
     "variant.fusion_gene",
     "variant.ngs_panel",
 ]
-_IMO_STUDY = re.compile(r"IMO-(\d{3})")
 
 
 class ColumnMapping(BaseModel):
@@ -58,13 +58,8 @@ class ClinicalWideOptions(BaseModel):
         None, description="Sheet to read; the first when empty", json_schema_extra=widget("sheet")
     )
     id_column: str = Field(description="Column with the patient ID", json_schema_extra=widget("column"))
-    date_column: str | None = Field(
-        None, description="Column with the inclusion or diagnosis date", json_schema_extra=widget("column")
-    )
-    fixed_condition_id: int | None = Field(
-        None, description="Diagnosis shared by every patient in the file", json_schema_extra=widget("concept")
-    )
     columns: dict[str, ColumnMapping] = Field(default_factory=dict, json_schema_extra=widget("column-mapping"))
+    condition_concept_id: int | None = cohort_condition_field()
 
 
 class ClinicalWideImporter(Importer):
@@ -77,46 +72,49 @@ class ClinicalWideImporter(Importer):
     def preview(self, path: Path) -> FilePreview:
         return preview_workbook(path)
 
+    def suggest(self, path: Path, options: dict, suggester: Suggester) -> Suggestion:
+        frame = pd.read_excel(path, sheet_name=options.get("sheet") or 0, dtype=object)
+        frame.columns = [str(c).strip() for c in frame.columns]
+        suggestion = suggest_clinical(frame, suggester, list(get_args(Target)))
+        suggestion.options = {"sheet": options.get("sheet"), **suggestion.options}
+        return suggestion
+
     def parse(self, ctx: ImportContext, path: Path, options: ClinicalWideOptions) -> None:
         name = path.name
         frame = pd.read_excel(path, sheet_name=options.sheet or 0, dtype=object)
         frame.columns = [str(c).strip() for c in frame.columns]
         if options.id_column not in frame.columns:
-            raise IngestError(f"{name}: patient ID column '{options.id_column}' not found.")
+            raise IngestError(f"Patient ID column '{options.id_column}' not found in the sheet.", option="id_column")
         for column in frame.columns:
             if column not in options.columns and column != options.id_column:
-                ctx.log(name, f"source column '{column}' not mapped -> skipped")
+                ctx.log(name, f"source column '{column}' not mapped -> skipped", option="columns", item=column)
         for column in options.columns:
             if column not in frame.columns:
-                ctx.log(name, f"mapped column '{column}' not found in file", "ERROR")
-        study = _IMO_STUDY.fullmatch(ctx.study_id)
+                ctx.log(name, f"mapped column '{column}' not found in file", "ERROR", option="columns", item=column)
+        mapped = [c for c, m in options.columns.items() if c in frame.columns and m.target != "ignore"]
+        patients: list[int] = []
 
-        for _, row in frame.iterrows():
-            source_id = ctx.patient(row[options.id_column])
+        for source_id, (_, row) in zip(ctx.patient_ids(frame[options.id_column]), frame.iterrows(), strict=True):
             if source_id is None:
                 if not all(is_null(v) for v in row.values):
-                    ctx.log(name, "row with unparseable patient id skipped")
+                    ctx.log(name, "row without a patient ID skipped", option="id_column")
                 continue
-            if study and not source_id.startswith(f"IMO-{study.group(1)}"):
-                ctx.log(name, f"patient id {source_id} does not match study {ctx.study_id}")
+            if all(is_null(row[column]) for column in mapped):
+                # Footers, legends and notes sit in the ID column with nothing beside them.
+                ctx.log(name, f"row '{source_id[:40]}' has no mapped values and is not a patient -> skipped")
+                continue
             person = ctx.person(source_id)
-            date = to_date(row[options.date_column]) if options.date_column in frame.columns else None
-            if options.fixed_condition_id is not None:
-                ctx.add_condition(
-                    person["person_id"],
-                    options.fixed_condition_id,
-                    "(study-level diagnosis)",
-                    date,
-                    "Primary study diagnosis",
-                )
-            _Row(ctx, name, person, date, options).apply(row, frame.columns)
+            patients.append(person["person_id"])
+            _Row(ctx, name, person, options).apply(row, frame.columns)
+        ctx.add_cohort_condition(patients, options.condition_concept_id)
 
 
 class _Row:
     """Applies the column mappings to one patient row."""
 
-    def __init__(self, ctx: ImportContext, file_name: str, person: dict, date, options: ClinicalWideOptions):
-        self.ctx, self.file_name, self.person, self.date, self.options = ctx, file_name, person, date, options
+    # No event dates: calendar dates differ per study and are not compared across studies.
+    def __init__(self, ctx: ImportContext, file_name: str, person: dict, options: ClinicalWideOptions):
+        self.ctx, self.file_name, self.person, self.options = ctx, file_name, person, options
         self.specimen: str | None = None
         self.variant: dict[str, Any] = {}
 
@@ -130,7 +128,7 @@ class _Row:
     def _mapped(self, column: str, raw: Any, mapping: dict | None) -> Any:
         value, known = self.ctx.map_value(raw, mapping)
         if not known:
-            self.ctx.log(self.file_name, f"column '{column}': value '{value}' not in value map, kept raw")
+            self.ctx.log(self.file_name, f"value '{value}' not in value map, kept raw", option="columns", item=column)
         return value
 
     def _column(self, column: str, mapping: ColumnMapping, raw: Any) -> None:
@@ -138,7 +136,7 @@ class _Row:
         if target == "measurement":
             number = parse_number(raw)
             if number.flag == "unparseable":
-                ctx.log(self.file_name, f"column '{column}': unparseable number -> NULL")
+                ctx.log(self.file_name, "unparseable number -> NULL", option="columns", item=column)
             if (number.value is None and number.flag is None) or (mapping.zero_is_null and number.value == 0):
                 return
             ctx.add_measurement(
@@ -149,7 +147,6 @@ class _Row:
                 unit=mapping.unit,
                 modality="clinical",
                 value_type=mapping.value_type,
-                date=self.date,
             )
             return
         if is_null(raw):
@@ -159,9 +156,6 @@ class _Row:
         elif target == "person.birth_date":
             born = to_date(raw)
             person["birth_date"], person["year_of_birth"] = born, (born.year if born else None)
-            if born and self.date:
-                person["age_years"] = (self.date - born).days // 365.2425
-                person["age_basis"] = f"computed from birth date at '{self.options.date_column}'"
         elif target == "person.age":
             person["age_years"] = parse_number(raw).value
             person["age_basis"] = f"recorded ('{column}')"
@@ -170,19 +164,23 @@ class _Row:
         elif target == "condition":
             concept, known = ctx.map_value(raw, mapping.concept_map)
             if not known:
-                ctx.log(self.file_name, f"diagnosis '{concept}' unmapped -> no condition row", "ERROR")
+                ctx.log(
+                    self.file_name,
+                    f"diagnosis '{concept}' unmapped -> no condition row",
+                    "ERROR",
+                    option="columns",
+                    item=column,
+                )
             elif concept is not None:
-                ctx.add_condition(person["person_id"], concept, str(raw).strip(), self.date, "Primary study diagnosis")
+                ctx.add_condition(person["person_id"], concept, str(raw).strip(), None, "Primary study diagnosis")
         elif target == "observation":
             value = self._mapped(column, raw, mapping.value_map)
             if value is not None:
-                ctx.add_observation(
-                    person["person_id"], mapping.concept_id, column, str(value), str(raw).strip(), self.date
-                )
+                ctx.add_observation(person["person_id"], mapping.concept_id, column, str(value), str(raw).strip(), None)
         elif target == "specimen.type":
             kind = self._mapped(column, raw, mapping.value_map)
             source = f"{person['person_source_value']}_baseline"
-            self.specimen = ctx.specimen(person["person_id"], source, kind, "Baseline", self.date)
+            self.specimen = ctx.specimen(person["person_id"], source, kind, "Baseline")
         elif target == "variant.vaf_percent":
             self.variant["vaf_percent"] = parse_number(raw).value
         elif target.startswith("variant."):

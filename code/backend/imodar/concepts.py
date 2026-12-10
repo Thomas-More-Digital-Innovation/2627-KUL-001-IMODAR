@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 
 from . import config
 from .engine import Warehouse
+from .reranker import Reranker, get_reranker
 
 
 @dataclass
@@ -49,9 +50,18 @@ class Resolution:
     values: list[ValueHit] = field(default_factory=list)
 
 
+SCOPE = """
+    SELECT concept_id FROM omop.concept WHERE vocabulary_id IN ('OncoTree', 'IMO_LOCAL', 'Gender')
+    UNION SELECT concept_id FROM catalog.concept_coverage
+    UNION SELECT a.ancestor_concept_id FROM omop.concept_ancestor a
+        JOIN catalog.concept_coverage k ON k.concept_id = a.descendant_concept_id
+"""
+
+
 class ConceptIndex:
-    def __init__(self, wh: Warehouse, use_qdrant: bool = True):
+    def __init__(self, wh: Warehouse, use_qdrant: bool = True, reranker: Reranker | None = None):
         self.wh = wh
+        self.reranker = reranker if reranker is not None else get_reranker()
 
         # Qdrant is strictly required. If offline, crash immediately.
         from .terminology_qdrant import QdrantConceptStore
@@ -71,8 +81,13 @@ class ConceptIndex:
         self.qdrant_store = store
 
         # 1. Load concepts and coverage
-        c = wh.query_df("SELECT concept_id, concept_name, domain_id, concept_code FROM omop.concept")
-        s = wh.query_df("SELECT concept_id, concept_synonym_name FROM omop.concept_synonym")
+        # Only concepts a question can lead to: with the standard vocabularies omop.concept holds millions.
+        c = wh.query_df(
+            f"SELECT concept_id, concept_name, domain_id, concept_code FROM omop.concept WHERE concept_id IN ({SCOPE})"
+        )
+        s = wh.query_df(
+            f"SELECT concept_id, concept_synonym_name FROM omop.concept_synonym WHERE concept_id IN ({SCOPE})"
+        )
         self.concepts = {int(r.concept_id): r for r in c.itertuples()}
 
         cov = wh.query_df("SELECT * FROM catalog.concept_coverage")
@@ -150,9 +165,10 @@ class ConceptIndex:
         for r in vals.itertuples():
             self.obs_values.setdefault(int(r.cid), []).append(r.v)
 
-        desc = wh.query_df("""SELECT a.ancestor_concept_id AS a, a.descendant_concept_id AS d, c.concept_name AS n
+        desc = wh.query_df(f"""SELECT a.ancestor_concept_id AS a, a.descendant_concept_id AS d, c.concept_name AS n
                               FROM omop.concept_ancestor a JOIN omop.concept c ON c.concept_id = a.descendant_concept_id
-                              WHERE a.min_levels_of_separation > 0""")
+                              WHERE a.min_levels_of_separation > 0
+                                AND a.descendant_concept_id IN ({SCOPE}) AND a.ancestor_concept_id IN ({SCOPE})""")
         self.descendants: dict[int, list[tuple[int, str]]] = {}
         for r in desc.itertuples():
             self.descendants.setdefault(int(r.a), []).append((int(r.d), r.n))
@@ -178,17 +194,26 @@ class ConceptIndex:
                         )
                     )
 
-        # 2. Semantic Vector Search in Qdrant with BGE-M3
+        # 2. Semantic Vector Search in Qdrant (optionally reranked with a cross-encoder)
         if not hits:
-            q_hits = self.qdrant_store.search_concepts(term, k=k, score_threshold=0.60)
-            for qh in q_hits:
-                cid = qh["concept_id"]
-                c = self.concepts.get(cid)
-                if domain and c and c.domain_id != domain:
-                    continue
+            fetch_k = max(k * 5, 15) if self.reranker else k
+            threshold = 0.50 if self.reranker else 0.60
+            q_hits = self.qdrant_store.search_concepts(term, k=fetch_k, score_threshold=threshold)
+            if domain:
+                q_hits = [
+                    qh
+                    for qh in q_hits
+                    if not (self.concepts.get(qh["concept_id"]) and self.concepts[qh["concept_id"]].domain_id != domain)
+                ]
+            if self.reranker and len(q_hits) > 1:
+                docs = [f"{qh['concept_name']} ({qh['domain_id']})" for qh in q_hits]
+                ranked = self.reranker.rerank(term, docs, top_n=k)
+                if ranked is not None:
+                    q_hits = [{**q_hits[idx], "score": round(score * 100, 1)} for idx, score in ranked]
+            for qh in q_hits[:k]:
                 hits.append(
                     ConceptHit(
-                        concept_id=cid,
+                        concept_id=qh["concept_id"],
                         concept_name=qh["concept_name"],
                         domain_id=qh["domain_id"],
                         matched_on=qh["matched_on"],

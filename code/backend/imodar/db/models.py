@@ -1,10 +1,13 @@
 """Application data only; study data stays in the read-only DuckDB warehouse."""
 
+from __future__ import annotations
+
 import enum
 from datetime import datetime
 
-from sqlalchemy import DateTime, Enum, ForeignKey, Index, MetaData, String, func
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+from sqlalchemy import BigInteger, DateTime, Enum, ForeignKey, Index, MetaData, String, func
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 
 class Base(DeclarativeBase):
@@ -93,3 +96,89 @@ class RecoveryCode(Base):
 
 
 Index("uq_users_email_lower", func.lower(User.email), unique=True)
+
+
+class ImportStatus(enum.StrEnum):
+    DRAFT = "draft"
+    QUEUED = "queued"
+    RUNNING = "running"
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+
+
+class StudyImport(Base):
+    """An admin's import of one study; the study data itself only ever lands in the warehouse."""
+
+    __tablename__ = "study_imports"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    study_id: Mapped[str] = mapped_column(String(40), unique=True)
+    status: Mapped[ImportStatus] = mapped_column(
+        Enum(
+            ImportStatus,
+            name="import_status",
+            native_enum=False,
+            length=20,
+            create_constraint=True,
+            values_callable=_values,
+        ),
+        default=ImportStatus.DRAFT,
+    )
+    # Mapping configuration only (columns, value maps, concept ids); never participant rows.
+    manifest: Mapped[dict] = mapped_column(JSONB)
+    # Row and log counts only: the ingest log can name patients, so it stays in the warehouse.
+    summary: Mapped[dict | None] = mapped_column(JSONB)
+    error: Mapped[str | None] = mapped_column(String(2000))
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    files: Mapped[list[StudyImportFile]] = relationship(
+        back_populates="study_import", cascade="all, delete-orphan", order_by="StudyImportFile.id"
+    )
+
+
+class StudyImportFile(Base):
+    """An uploaded source file; stored once under IMODAR_SOURCES and never overwritten."""
+
+    __tablename__ = "study_import_files"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    import_id: Mapped[int] = mapped_column(ForeignKey("study_imports.id", ondelete="CASCADE"), index=True)
+    file_name: Mapped[str] = mapped_column(String(255))
+    stored_name: Mapped[str] = mapped_column(String(255))
+    sha256: Mapped[str] = mapped_column(String(64))
+    size_bytes: Mapped[int] = mapped_column(BigInteger)
+    uploaded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    study_import: Mapped[StudyImport] = relationship(back_populates="files")
+
+
+class VocabularyLoad(Base):
+    """An upload of OHDSI Athena vocabularies; the zip is deleted once it has been loaded."""
+
+    __tablename__ = "vocabulary_loads"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    file_name: Mapped[str] = mapped_column(String(255))
+    stored_name: Mapped[str | None] = mapped_column(String(255))
+    size_bytes: Mapped[int] = mapped_column(BigInteger)
+    status: Mapped[ImportStatus] = mapped_column(
+        Enum(
+            ImportStatus,
+            name="vocabulary_load_status",
+            native_enum=False,
+            length=20,
+            create_constraint=True,
+            values_callable=_values,
+        ),
+        default=ImportStatus.QUEUED,
+    )
+    summary: Mapped[dict | None] = mapped_column(JSONB)
+    error: Mapped[str | None] = mapped_column(String(2000))
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

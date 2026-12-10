@@ -58,6 +58,13 @@ def require_pending(request: Request, db: Db) -> tuple[UserSession, User]:
         raise _unauthorised("Your sign-in expired. Start again.") from None
 
 
+def require_admin(principal: Annotated[Principal, Depends(require_user)]) -> Principal:
+    """Require a fully signed-in administrator."""
+    if principal.role is not Role.ADMIN:
+        raise HTTPException(403, "Only administrators can do this.")
+    return principal
+
+
 CurrentPrincipal = Annotated[Principal, Depends(require_user)]
 Pending = Annotated[tuple[UserSession, User], Depends(require_pending)]
 

@@ -5,10 +5,10 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
 from ..context import ImportContext
-from ..importer import FilePreview, Importer, widget
+from ..importer import FilePreview, Importer, cohort_condition_field
 from ..values import IngestError, text, to_date
 
 SERIES_FIELDS = {
@@ -26,9 +26,7 @@ SERIES_FIELDS = {
 
 
 class TciaOptions(BaseModel):
-    condition_id: int | None = Field(
-        None, description="Diagnosis shared by every patient in the collection", json_schema_extra=widget("concept")
-    )
+    condition_concept_id: int | None = cohort_condition_field()
 
 
 def _load(path: Path) -> dict:
@@ -56,7 +54,6 @@ class TciaImporter(Importer):
         data = _load(path)
         studies, series = data.get("studies", []), data.get("series", [])
         study_dates = {}
-        diagnosed: set[int] = set()
         for study in studies:
             source_id = text(study.get("PatientID"))
             if not source_id:
@@ -71,11 +68,6 @@ class TciaImporter(Importer):
             date = to_date(study.get("StudyDate"))
             if study.get("StudyInstanceUID"):
                 study_dates[study["StudyInstanceUID"]] = date
-            if options.condition_id is not None and person["person_id"] not in diagnosed:
-                diagnosed.add(person["person_id"])
-                ctx.add_condition(
-                    person["person_id"], options.condition_id, "TCIA collection", date, "Primary study diagnosis"
-                )
 
         for item in series:
             source_id = text(item.get("PatientID"))
@@ -87,5 +79,7 @@ class TciaImporter(Importer):
 
         if not studies and not series:
             raise IngestError(f"{path.name}: no studies or series found.")
+        patients = (text(entry.get("PatientID")) for entry in [*studies, *series])
+        ctx.add_cohort_condition((ctx.person(p)["person_id"] for p in patients if p), options.condition_concept_id)
         ctx.log(path.name, f"TCIA archive: {len(studies)} patient studies, {len(series)} radiology series", "INFO")
         return {"n_studies": len(studies), "n_series": len(series)}

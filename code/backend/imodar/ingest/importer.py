@@ -26,6 +26,10 @@ Writing an importer
    touch the warehouse, other files or the network: the merge step owns every write.
 4. Raise ``IngestError`` for problems the admin must fix; log recoverable anomalies with
    ``ctx.log``. Messages are shown in the UI, so never include file system paths.
+5. Optionally implement ``suggest`` to pre-fill the options. Use ``suggester.finder.find(term,
+   domains, kind)`` for standard concept candidates (earlier approved mappings come first) and
+   ``imodar.ingest.suggest.review.review`` to let the local model pick among them; return a
+   ``Suggestion`` with a ``FieldNote`` per column or item. The admin always reviews it.
 
 TODO: importers can only fill the existing warehouse tables; a new table needs changes to
 ``tables.py``, ``schema_docs.py`` and the guard's whitelist.
@@ -35,13 +39,16 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from pathlib import Path
-from typing import Any, ClassVar, Literal
+from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
 import pandas as pd
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from .context import ImportContext
 from .values import is_null
+
+if TYPE_CHECKING:
+    from .suggest import Suggester, Suggestion
 
 Widget = Literal["sheet", "column", "concept", "value-map", "analyte-map", "column-mapping"]
 # Columns with more distinct values are identifiers or free text: useless for value maps, and showing
@@ -51,6 +58,15 @@ MAX_PREVIEW_VALUES = 50
 
 def widget(kind: Widget, **options: str) -> dict[str, str]:
     return {"x-widget": kind, **{f"x-{name.replace('_', '-')}": value for name, value in options.items()}}
+
+
+def cohort_condition_field() -> Any:
+    """Option for files whose cohort shares one diagnosis that no column states, such as an imaging collection."""
+    return Field(
+        None,
+        description="Condition every patient in this file has, when no column states it",
+        json_schema_extra=widget("concept"),
+    )
 
 
 class ColumnPreview(BaseModel):
@@ -84,6 +100,14 @@ class Importer(ABC):
     @abstractmethod
     def parse(self, ctx: ImportContext, path: Path, options: Any) -> dict | None:
         """Write the file's rows into ``ctx``; return details for ``catalog.data_files`` or None."""
+
+    def suggest(self, path: Path, options: dict, suggester: Suggester) -> Suggestion | None:
+        """Optionally pre-fill ``Options`` for this file; ``options`` holds what the admin chose so far."""
+        return None
+
+    @classmethod
+    def suggests(cls) -> bool:
+        return cls.suggest is not Importer.suggest
 
 
 def preview_frame(name: str, frame: pd.DataFrame) -> SheetPreview:

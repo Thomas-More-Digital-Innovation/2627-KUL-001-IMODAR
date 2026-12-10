@@ -1,8 +1,12 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
   import Card from './Card.svelte';
-  let { columns, summary, children }: { columns: string[]; summary: string; children: Snippet } =
-    $props();
+  let {
+    columns,
+    summary,
+    selectable = true,
+    children,
+  }: { columns: string[]; summary: string; selectable?: boolean; children: Snippet } = $props();
   const head = 'bg-[#f8fafb] px-3 py-4 text-left text-[13px] font-bold text-[#637d85]';
 </script>
 
@@ -12,7 +16,7 @@
   >
     <thead>
       <tr>
-        <th class={head}><span class="sr-only">Select</span></th>
+        {#if selectable}<th class={head}><span class="sr-only">Select</span></th>{/if}
         {#each columns as column (column)}<th class={head}>{column}</th>{/each}
       </tr>
     </thead>

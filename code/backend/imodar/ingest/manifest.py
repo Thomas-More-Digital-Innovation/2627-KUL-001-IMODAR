@@ -42,16 +42,16 @@ class FileEntry(BaseModel):
         return get_importer(self.importer).Options.model_validate(self.options)
 
 
+STUDY_ID_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9_-]{1,39}$"
+
+
 class StudyMetadata(BaseModel):
-    study_id: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{1,39}$")
+    study_id: str = Field(pattern=STUDY_ID_PATTERN)
     study_name: str = Field(min_length=1, max_length=200)
     target_condition: str | None = Field(None, max_length=500)
     protocol_type: str | None = Field(None, max_length=200)
     modalities: list[str] = []
     description: str | None = Field(None, max_length=4000)
-    free_form_patient_ids: bool = Field(
-        False, description="Accept any patient ID; otherwise only IMO-xxx-yyy IDs are read"
-    )
 
 
 class StudyManifest(StudyMetadata):

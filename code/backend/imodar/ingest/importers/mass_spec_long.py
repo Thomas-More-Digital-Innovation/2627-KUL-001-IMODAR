@@ -9,7 +9,9 @@ from pydantic import BaseModel, Field
 
 from ..context import ImportContext
 from ..importer import FilePreview, Importer, preview_workbook, widget
-from ..values import IngestError, parse_number, text, to_date
+from ..suggest import Suggester, Suggestion
+from ..suggest.analytes import suggest_analytes
+from ..values import IngestError, parse_number, text
 
 # (result column, value_type, unit) per protein result row
 MEASURES = (
@@ -35,16 +37,12 @@ class MassSpecOptions(BaseModel):
         description="Added to the protein concept as a synonym",
         json_schema_extra=widget("column", sheet_field="results_sheet"),
     )
-    specimen_type: str | None = None
-    timepoint_sheet: str | None = Field(
-        None, description="Sheet with a date per patient and timepoint", json_schema_extra=widget("sheet")
-    )
-    timepoint_id_column: str | None = Field(None, json_schema_extra=widget("column", sheet_field="timepoint_sheet"))
-    timepoint_date_columns: dict[str, str] = Field(
+    protein_map: dict[str, int] = Field(
         default_factory=dict,
-        description="Timepoint name to the column holding its date",
-        json_schema_extra=widget("value-map"),
+        description="Protein to its concept; a protein not listed is matched to a concept whose code is its gene symbol",
+        json_schema_extra=widget("analyte-map"),
     )
+    specimen_type: str | None = None
 
 
 class MassSpecImporter(Importer):
@@ -55,41 +53,58 @@ class MassSpecImporter(Importer):
     Options = MassSpecOptions
 
     def preview(self, path: Path) -> FilePreview:
-        return preview_workbook(path)
+        preview = preview_workbook(path)
+        # Proteins under the default column name, for the protein map; a renamed column still imports by code.
+        default = MassSpecOptions.model_fields["protein_column"].default
+        sheets = pd.read_excel(path, sheet_name=None, dtype=object)
+        proteins = {
+            protein
+            for frame in sheets.values()
+            if default in frame.columns
+            for protein in (text(value) for value in frame[default])
+            if protein
+        }
+        preview.items = sorted(proteins)
+        return preview
+
+    def suggest(self, path: Path, options: dict, suggester: Suggester) -> Suggestion:
+        return suggest_analytes(self.preview(path).items, suggester, field="protein_map")
 
     def parse(self, ctx: ImportContext, path: Path, options: MassSpecOptions) -> None:
         name = path.name
         sheets = pd.read_excel(path, sheet_name=None, dtype=object)
-        for sheet in (options.samples_sheet, options.results_sheet, options.timepoint_sheet):
+        for sheet in (options.samples_sheet, options.results_sheet):
             if sheet and sheet not in sheets:
-                raise IngestError(f"{name}: sheet '{sheet}' not found.")
+                field = "samples_sheet" if sheet == options.samples_sheet else "results_sheet"
+                raise IngestError(f"Sheet '{sheet}' not found in the workbook.", option=field)
         samples, results = sheets[options.samples_sheet], sheets[options.results_sheet]
 
-        dates = {}
-        if options.timepoint_sheet and options.timepoint_id_column:
-            for _, row in sheets[options.timepoint_sheet].iterrows():
-                source_id = ctx.patient(row[options.timepoint_id_column])
-                for timepoint, column in options.timepoint_date_columns.items():
-                    dates[(source_id, timepoint)] = to_date(row.get(column))
-
-        for _, row in samples.iterrows():
-            source_id = ctx.patient(row[options.patient_column])
+        for source_id, (_, row) in zip(
+            ctx.patient_ids(samples[options.patient_column]), samples.iterrows(), strict=True
+        ):
             if source_id is None:
                 continue
             timepoint = text(row[options.timepoint_column])
             person_id = ctx.person(source_id)["person_id"]
             sample = text(row[options.sample_column])
             if sample:
-                ctx.specimen(person_id, sample, options.specimen_type, timepoint, dates.get((source_id, timepoint)))
+                ctx.specimen(person_id, sample, options.specimen_type, timepoint)
 
-        for _, row in results.iterrows():
-            source_id = ctx.patient(row[options.patient_column])
+        for source_id, (_, row) in zip(
+            ctx.patient_ids(results[options.patient_column]), results.iterrows(), strict=True
+        ):
             protein = text(row[options.protein_column])
             if source_id is None or protein is None:
                 continue
-            concept_id = ctx.concept_by_code(protein)
+            concept_id = options.protein_map.get(protein) or ctx.concept_by_code(protein)
             if concept_id is None:
-                ctx.log(name, f"protein '{protein}' has no concept -> skipped", "ERROR")
+                ctx.log(
+                    name,
+                    f"protein '{protein}' has no concept; map it -> skipped",
+                    "ERROR",
+                    option="protein_map",
+                    item=protein,
+                )
                 continue
             uniprot = text(row.get(options.uniprot_column)) if options.uniprot_column else None
             if uniprot:
@@ -107,7 +122,6 @@ class MassSpecImporter(Importer):
                     unit=unit,
                     modality="mass_spec",
                     value_type=value_type,
-                    date=dates.get((source_id, timepoint)),
                     specimen=text(row[options.sample_column]),
                     timepoint=timepoint,
                 )

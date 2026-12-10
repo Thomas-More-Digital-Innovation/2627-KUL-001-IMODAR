@@ -257,6 +257,939 @@
         }
       }
     },
+    "/api/admin/studies": {
+      "get": {
+        "tags": [
+          "study imports"
+        ],
+        "summary": "List Admin Studies",
+        "description": "List warehouse studies and imports that have not reached the warehouse yet.",
+        "operationId": "list_admin_studies_api_admin_studies_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/AdminStudy"
+                  },
+                  "type": "array",
+                  "title": "Response List Admin Studies Api Admin Studies Get"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated"
+          },
+          "403": {
+            "description": "Not an administrator"
+          }
+        }
+      }
+    },
+    "/api/admin/studies/{study_id}": {
+      "delete": {
+        "tags": [
+          "study imports"
+        ],
+        "summary": "Delete Study",
+        "description": "Permanently remove a study from the warehouse, with its import and uploaded files.",
+        "operationId": "delete_study_api_admin_studies__study_id__delete",
+        "parameters": [
+          {
+            "name": "study_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{1,39}$",
+              "title": "Study Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "description": "Not authenticated"
+          },
+          "403": {
+            "description": "Not an administrator"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/study-imports": {
+      "post": {
+        "tags": [
+          "study imports"
+        ],
+        "summary": "Create Study Import",
+        "description": "Start an import for a new study ID.",
+        "operationId": "create_study_import_api_admin_study_imports_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateStudyImportRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StudyImportResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated"
+          },
+          "403": {
+            "description": "Not an administrator"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/study-imports/{import_id}": {
+      "get": {
+        "tags": [
+          "study imports"
+        ],
+        "summary": "Get Study Import",
+        "description": "Return an import and its status.",
+        "operationId": "get_study_import_api_admin_study_imports__import_id__get",
+        "parameters": [
+          {
+            "name": "import_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Import Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StudyImportResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated"
+          },
+          "403": {
+            "description": "Not an administrator"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "study imports"
+        ],
+        "summary": "Discard Study Import",
+        "description": "Discard an import that never reached the warehouse, with its uploaded files.",
+        "operationId": "discard_study_import_api_admin_study_imports__import_id__delete",
+        "parameters": [
+          {
+            "name": "import_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Import Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "description": "Not authenticated"
+          },
+          "403": {
+            "description": "Not an administrator"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/study-imports/{import_id}/files": {
+      "post": {
+        "tags": [
+          "study imports"
+        ],
+        "summary": "Upload File",
+        "description": "Upload a source file; it is stored once and never overwritten.",
+        "operationId": "upload_file_api_admin_study_imports__import_id__files_post",
+        "parameters": [
+          {
+            "name": "import_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Import Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_upload_file_api_admin_study_imports__import_id__files_post"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UploadedFile"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated"
+          },
+          "403": {
+            "description": "Not an administrator"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/study-imports/{import_id}/files/{file_id}": {
+      "delete": {
+        "tags": [
+          "study imports"
+        ],
+        "summary": "Remove File",
+        "description": "Remove an uploaded file that is not mapped.",
+        "operationId": "remove_file_api_admin_study_imports__import_id__files__file_id__delete",
+        "parameters": [
+          {
+            "name": "import_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Import Id"
+            }
+          },
+          {
+            "name": "file_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "File Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "description": "Not authenticated"
+          },
+          "403": {
+            "description": "Not an administrator"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/study-imports/{import_id}/files/{file_id}/preview": {
+      "get": {
+        "tags": [
+          "study imports"
+        ],
+        "summary": "Preview File",
+        "description": "Describe a file as the given importer reads it, to fill in the mapping form.",
+        "operationId": "preview_file_api_admin_study_imports__import_id__files__file_id__preview_get",
+        "parameters": [
+          {
+            "name": "import_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Import Id"
+            }
+          },
+          {
+            "name": "file_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "File Id"
+            }
+          },
+          {
+            "name": "importer",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Importer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FilePreview"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated"
+          },
+          "403": {
+            "description": "Not an administrator"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/study-imports/{import_id}/manifest": {
+      "put": {
+        "tags": [
+          "study imports"
+        ],
+        "summary": "Save Manifest",
+        "description": "Save the study details and file mappings.",
+        "operationId": "save_manifest_api_admin_study_imports__import_id__manifest_put",
+        "parameters": [
+          {
+            "name": "import_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Import Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StudyManifest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StudyImportResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated"
+          },
+          "403": {
+            "description": "Not an administrator"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/study-imports/{import_id}/dry-run": {
+      "post": {
+        "tags": [
+          "study imports"
+        ],
+        "summary": "Dry Run",
+        "description": "Parse every file as mapped and report what would be imported; nothing is written.",
+        "operationId": "dry_run_api_admin_study_imports__import_id__dry_run_post",
+        "parameters": [
+          {
+            "name": "import_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Import Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DryRunResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated"
+          },
+          "403": {
+            "description": "Not an administrator"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/study-imports/{import_id}/reopen": {
+      "post": {
+        "tags": [
+          "study imports"
+        ],
+        "summary": "Reopen Import",
+        "description": "Turn a succeeded import whose study is missing from the warehouse back into a draft to import again.",
+        "operationId": "reopen_import_api_admin_study_imports__import_id__reopen_post",
+        "parameters": [
+          {
+            "name": "import_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Import Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StudyImportResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated"
+          },
+          "403": {
+            "description": "Not an administrator"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/study-imports/{import_id}/run": {
+      "post": {
+        "tags": [
+          "study imports"
+        ],
+        "summary": "Run Import",
+        "description": "Queue the import; poll the import for its outcome.",
+        "operationId": "run_import_api_admin_study_imports__import_id__run_post",
+        "parameters": [
+          {
+            "name": "import_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Import Id"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StudyImportResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated"
+          },
+          "403": {
+            "description": "Not an administrator"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/importers": {
+      "get": {
+        "tags": [
+          "study imports"
+        ],
+        "summary": "List Importers",
+        "description": "List the importer plug-ins and the JSON Schema of their options.",
+        "operationId": "list_importers_api_admin_importers_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ImporterInfo"
+                  },
+                  "type": "array",
+                  "title": "Response List Importers Api Admin Importers Get"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated"
+          },
+          "403": {
+            "description": "Not an administrator"
+          }
+        }
+      }
+    },
+    "/api/admin/concepts": {
+      "get": {
+        "tags": [
+          "study imports"
+        ],
+        "summary": "Search Concepts",
+        "description": "Search the warehouse vocabulary by name, synonym or code, or look concepts up by id.",
+        "operationId": "search_concepts_api_admin_concepts_get",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 100,
+              "default": "",
+              "title": "Q"
+            }
+          },
+          {
+            "name": "ids",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "integer"
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Ids"
+            }
+          },
+          {
+            "name": "domain",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 40
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Domain"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 50,
+              "minimum": 1,
+              "default": 20,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Concept"
+                  },
+                  "title": "Response Search Concepts Api Admin Concepts Get"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated"
+          },
+          "403": {
+            "description": "Not an administrator"
+          },
+          "503": {
+            "description": "Warehouse unavailable"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/study-imports/{import_id}/files/{file_id}/suggest": {
+      "post": {
+        "tags": [
+          "study imports"
+        ],
+        "summary": "Suggest Mapping",
+        "description": "Pre-fill the mapping from earlier imports, concept search and a review by the local model.",
+        "operationId": "suggest_mapping_api_admin_study_imports__import_id__files__file_id__suggest_post",
+        "parameters": [
+          {
+            "name": "import_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Import Id"
+            }
+          },
+          {
+            "name": "file_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "File Id"
+            }
+          },
+          {
+            "name": "importer",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Importer"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SuggestionRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SuggestionResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated"
+          },
+          "403": {
+            "description": "Not an administrator"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/vocabularies": {
+      "get": {
+        "tags": [
+          "vocabularies"
+        ],
+        "summary": "List Vocabularies",
+        "description": "List the vocabularies in the warehouse and the latest loads.",
+        "operationId": "list_vocabularies_api_admin_vocabularies_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VocabulariesResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated"
+          },
+          "403": {
+            "description": "Not an administrator"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "vocabularies"
+        ],
+        "summary": "Upload Vocabularies",
+        "description": "Upload an Athena download and load it in the background; poll the load for its outcome.",
+        "operationId": "upload_vocabularies_api_admin_vocabularies_post",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_upload_vocabularies_api_admin_vocabularies_post"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VocabularyLoadResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated"
+          },
+          "403": {
+            "description": "Not an administrator"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/vocabularies/loads/{load_id}": {
+      "get": {
+        "tags": [
+          "vocabularies"
+        ],
+        "summary": "Get Load",
+        "description": "Return one load and its status.",
+        "operationId": "get_load_api_admin_vocabularies_loads__load_id__get",
+        "parameters": [
+          {
+            "name": "load_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Load Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VocabularyLoadResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated"
+          },
+          "403": {
+            "description": "Not an administrator"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/health": {
       "get": {
         "summary": "Health",
@@ -347,6 +1280,67 @@
   },
   "components": {
     "schemas": {
+      "AdminStudy": {
+        "properties": {
+          "study_id": {
+            "type": "string",
+            "title": "Study Id"
+          },
+          "study_name": {
+            "type": "string",
+            "title": "Study Name"
+          },
+          "n_participants": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "N Participants"
+          },
+          "modalities": {
+            "type": "string",
+            "title": "Modalities"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "imported",
+              "missing",
+              "draft",
+              "queued",
+              "running",
+              "failed"
+            ],
+            "title": "Status",
+            "description": "'imported' when the study is in the warehouse; 'missing' when its import succeeded but it is not."
+          },
+          "import_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Import Id",
+            "description": "Null for studies that predate imports from the UI."
+          }
+        },
+        "type": "object",
+        "required": [
+          "study_id",
+          "study_name",
+          "n_participants",
+          "modalities",
+          "status"
+        ],
+        "title": "AdminStudy"
+      },
       "AnalysisRequest": {
         "properties": {
           "question": {
@@ -487,6 +1481,34 @@
         ],
         "title": "AuditTrail"
       },
+      "Body_upload_file_api_admin_study_imports__import_id__files_post": {
+        "properties": {
+          "file": {
+            "type": "string",
+            "contentMediaType": "application/octet-stream",
+            "title": "File"
+          }
+        },
+        "type": "object",
+        "required": [
+          "file"
+        ],
+        "title": "Body_upload_file_api_admin_study_imports__import_id__files_post"
+      },
+      "Body_upload_vocabularies_api_admin_vocabularies_post": {
+        "properties": {
+          "file": {
+            "type": "string",
+            "contentMediaType": "application/octet-stream",
+            "title": "File"
+          }
+        },
+        "type": "object",
+        "required": [
+          "file"
+        ],
+        "title": "Body_upload_vocabularies_api_admin_vocabularies_post"
+      },
       "ChangePasswordRequest": {
         "properties": {
           "current_password": {
@@ -524,6 +1546,137 @@
         ],
         "title": "CodeRequest"
       },
+      "ColumnPreview": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "distinct_count": {
+            "type": "integer",
+            "title": "Distinct Count"
+          },
+          "values": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Values"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "distinct_count",
+          "values"
+        ],
+        "title": "ColumnPreview"
+      },
+      "Concept": {
+        "properties": {
+          "concept_id": {
+            "type": "integer",
+            "title": "Concept Id"
+          },
+          "concept_name": {
+            "type": "string",
+            "title": "Concept Name"
+          },
+          "domain_id": {
+            "type": "string",
+            "title": "Domain Id"
+          },
+          "vocabulary_id": {
+            "type": "string",
+            "title": "Vocabulary Id"
+          },
+          "concept_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Concept Code"
+          }
+        },
+        "type": "object",
+        "required": [
+          "concept_id",
+          "concept_name",
+          "domain_id",
+          "vocabulary_id",
+          "concept_code"
+        ],
+        "title": "Concept"
+      },
+      "CreateStudyImportRequest": {
+        "properties": {
+          "study_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{1,39}$",
+            "title": "Study Id"
+          },
+          "study_name": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Study Name"
+          },
+          "target_condition": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 500
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Condition"
+          },
+          "protocol_type": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Protocol Type"
+          },
+          "modalities": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Modalities",
+            "default": []
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 4000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          }
+        },
+        "type": "object",
+        "required": [
+          "study_id",
+          "study_name"
+        ],
+        "title": "CreateStudyImportRequest"
+      },
       "CurrentUser": {
         "properties": {
           "email": {
@@ -546,6 +1699,40 @@
         ],
         "title": "CurrentUser"
       },
+      "DryRunResponse": {
+        "properties": {
+          "counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Counts"
+          },
+          "errors": {
+            "type": "integer",
+            "title": "Errors"
+          },
+          "warnings": {
+            "type": "integer",
+            "title": "Warnings"
+          },
+          "log": {
+            "items": {
+              "$ref": "#/components/schemas/IngestLogLine"
+            },
+            "type": "array",
+            "title": "Log"
+          }
+        },
+        "type": "object",
+        "required": [
+          "counts",
+          "errors",
+          "warnings",
+          "log"
+        ],
+        "title": "DryRunResponse"
+      },
       "EnrolmentResponse": {
         "properties": {
           "secret": {
@@ -563,6 +1750,52 @@
           "qr_code"
         ],
         "title": "EnrolmentResponse"
+      },
+      "FileEntry": {
+        "properties": {
+          "file_id": {
+            "type": "integer",
+            "title": "File Id"
+          },
+          "importer": {
+            "type": "string",
+            "title": "Importer"
+          },
+          "options": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Options",
+            "default": {}
+          }
+        },
+        "type": "object",
+        "required": [
+          "file_id",
+          "importer"
+        ],
+        "title": "FileEntry"
+      },
+      "FilePreview": {
+        "properties": {
+          "sheets": {
+            "items": {
+              "$ref": "#/components/schemas/SheetPreview"
+            },
+            "type": "array",
+            "title": "Sheets",
+            "default": []
+          },
+          "items": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Items",
+            "default": []
+          }
+        },
+        "type": "object",
+        "title": "FilePreview"
       },
       "Graph": {
         "properties": {
@@ -678,6 +1911,163 @@
         ],
         "title": "HealthResponse"
       },
+      "ImportStatus": {
+        "type": "string",
+        "enum": [
+          "draft",
+          "queued",
+          "running",
+          "succeeded",
+          "failed"
+        ],
+        "title": "ImportStatus"
+      },
+      "ImportSummary": {
+        "properties": {
+          "counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Counts"
+          },
+          "errors": {
+            "type": "integer",
+            "title": "Errors"
+          },
+          "warnings": {
+            "type": "integer",
+            "title": "Warnings"
+          },
+          "terminology_indexed": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Terminology Indexed",
+            "description": "False when the vocabulary search index is stale."
+          }
+        },
+        "type": "object",
+        "required": [
+          "counts",
+          "errors",
+          "warnings"
+        ],
+        "title": "ImportSummary"
+      },
+      "ImporterInfo": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "title": "Key"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "description": {
+            "type": "string",
+            "title": "Description"
+          },
+          "extensions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Extensions"
+          },
+          "options_schema": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Options Schema",
+            "description": "JSON Schema of the importer's options, with x-widget hints."
+          },
+          "suggests": {
+            "type": "boolean",
+            "title": "Suggests",
+            "description": "Whether the importer can pre-fill its options."
+          }
+        },
+        "type": "object",
+        "required": [
+          "key",
+          "label",
+          "description",
+          "extensions",
+          "options_schema",
+          "suggests"
+        ],
+        "title": "ImporterInfo"
+      },
+      "IngestLogLine": {
+        "properties": {
+          "file_name": {
+            "type": "string",
+            "title": "File Name"
+          },
+          "level": {
+            "type": "string",
+            "enum": [
+              "INFO",
+              "WARN",
+              "ERROR"
+            ],
+            "title": "Level"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          },
+          "entry": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Entry",
+            "description": "Index of the file mapping in the manifest the line is about."
+          },
+          "option": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Option",
+            "description": "Importer setting at fault, such as 'columns' or 'id_column'."
+          },
+          "item": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Item",
+            "description": "Column or analyte within that setting."
+          }
+        },
+        "type": "object",
+        "required": [
+          "file_name",
+          "level",
+          "message"
+        ],
+        "title": "IngestLogLine"
+      },
       "LoginRequest": {
         "properties": {
           "email": {
@@ -719,6 +2109,104 @@
           "next"
         ],
         "title": "LoginResponse"
+      },
+      "MappingNote": {
+        "properties": {
+          "confidence": {
+            "type": "number",
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Confidence"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "memory",
+              "rules",
+              "lexical",
+              "embedding",
+              "llm"
+            ],
+            "title": "Source"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          },
+          "alternatives": {
+            "items": {
+              "$ref": "#/components/schemas/SuggestedConcept"
+            },
+            "type": "array",
+            "title": "Alternatives"
+          }
+        },
+        "type": "object",
+        "required": [
+          "confidence",
+          "source",
+          "reason",
+          "alternatives"
+        ],
+        "title": "MappingNote"
+      },
+      "NewConcept": {
+        "properties": {
+          "placeholder_id": {
+            "type": "integer",
+            "exclusiveMaximum": 0.0,
+            "title": "Placeholder Id"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Name"
+          },
+          "domain": {
+            "type": "string",
+            "enum": [
+              "Condition",
+              "Measurement",
+              "Observation",
+              "Specimen"
+            ],
+            "title": "Domain"
+          },
+          "concept_class": {
+            "type": "string",
+            "maxLength": 60,
+            "title": "Concept Class",
+            "default": "Clinical Observation"
+          },
+          "synonyms": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Synonyms",
+            "default": []
+          },
+          "parent_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "placeholder_id",
+          "name",
+          "domain"
+        ],
+        "title": "NewConcept",
+        "description": "A concept the warehouse lacks; options refer to it by its negative placeholder id until merge."
       },
       "RecoveryCodesResponse": {
         "properties": {
@@ -861,6 +2349,32 @@
         ],
         "title": "Role"
       },
+      "SheetPreview": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "row_count": {
+            "type": "integer",
+            "title": "Row Count"
+          },
+          "columns": {
+            "items": {
+              "$ref": "#/components/schemas/ColumnPreview"
+            },
+            "type": "array",
+            "title": "Columns"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "row_count",
+          "columns"
+        ],
+        "title": "SheetPreview"
+      },
       "Study": {
         "properties": {
           "study_id": {
@@ -888,6 +2402,283 @@
           "modalities"
         ],
         "title": "Study"
+      },
+      "StudyImportResponse": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "study_id": {
+            "type": "string",
+            "title": "Study Id"
+          },
+          "status": {
+            "$ref": "#/components/schemas/ImportStatus"
+          },
+          "manifest": {
+            "$ref": "#/components/schemas/StudyManifest"
+          },
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/UploadedFile"
+            },
+            "type": "array",
+            "title": "Files"
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ImportSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          },
+          "in_warehouse": {
+            "type": "boolean",
+            "title": "In Warehouse",
+            "description": "False for a succeeded import whose study is no longer in the warehouse."
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "study_id",
+          "status",
+          "manifest",
+          "files",
+          "summary",
+          "error",
+          "created_at",
+          "finished_at",
+          "in_warehouse"
+        ],
+        "title": "StudyImportResponse"
+      },
+      "StudyManifest": {
+        "properties": {
+          "study_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{1,39}$",
+            "title": "Study Id"
+          },
+          "study_name": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Study Name"
+          },
+          "target_condition": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 500
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Condition"
+          },
+          "protocol_type": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Protocol Type"
+          },
+          "modalities": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Modalities",
+            "default": []
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 4000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/FileEntry"
+            },
+            "type": "array",
+            "title": "Files",
+            "default": []
+          },
+          "new_concepts": {
+            "items": {
+              "$ref": "#/components/schemas/NewConcept"
+            },
+            "type": "array",
+            "title": "New Concepts",
+            "default": []
+          }
+        },
+        "type": "object",
+        "required": [
+          "study_id",
+          "study_name"
+        ],
+        "title": "StudyManifest"
+      },
+      "SuggestedConcept": {
+        "properties": {
+          "concept_id": {
+            "type": "integer",
+            "title": "Concept Id"
+          },
+          "concept_name": {
+            "type": "string",
+            "title": "Concept Name"
+          },
+          "domain_id": {
+            "type": "string",
+            "title": "Domain Id"
+          },
+          "vocabulary_id": {
+            "type": "string",
+            "title": "Vocabulary Id"
+          },
+          "concept_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Concept Code"
+          },
+          "score": {
+            "type": "number",
+            "title": "Score"
+          }
+        },
+        "type": "object",
+        "required": [
+          "concept_id",
+          "concept_name",
+          "domain_id",
+          "vocabulary_id",
+          "concept_code",
+          "score"
+        ],
+        "title": "SuggestedConcept"
+      },
+      "SuggestionRequest": {
+        "properties": {
+          "options": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Options",
+            "description": "What the admin chose so far, such as the sheet."
+          }
+        },
+        "type": "object",
+        "title": "SuggestionRequest"
+      },
+      "SuggestionResponse": {
+        "properties": {
+          "options": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Options"
+          },
+          "notes": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/MappingNote"
+            },
+            "type": "object",
+            "title": "Notes",
+            "description": "Per column or analyte: why it was suggested."
+          }
+        },
+        "type": "object",
+        "required": [
+          "options",
+          "notes"
+        ],
+        "title": "SuggestionResponse"
+      },
+      "UploadedFile": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "file_name": {
+            "type": "string",
+            "title": "File Name"
+          },
+          "size_bytes": {
+            "type": "integer",
+            "title": "Size Bytes"
+          },
+          "sha256": {
+            "type": "string",
+            "title": "Sha256"
+          },
+          "uploaded_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Uploaded At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "file_name",
+          "size_bytes",
+          "sha256",
+          "uploaded_at"
+        ],
+        "title": "UploadedFile"
       },
       "ValidationError": {
         "properties": {
@@ -928,6 +2719,190 @@
           "type"
         ],
         "title": "ValidationError"
+      },
+      "VocabulariesResponse": {
+        "properties": {
+          "vocabularies": {
+            "items": {
+              "$ref": "#/components/schemas/VocabularyInfo"
+            },
+            "type": "array",
+            "title": "Vocabularies"
+          },
+          "loads": {
+            "items": {
+              "$ref": "#/components/schemas/VocabularyLoadResponse"
+            },
+            "type": "array",
+            "title": "Loads"
+          }
+        },
+        "type": "object",
+        "required": [
+          "vocabularies",
+          "loads"
+        ],
+        "title": "VocabulariesResponse"
+      },
+      "VocabularyInfo": {
+        "properties": {
+          "vocabulary_id": {
+            "type": "string",
+            "title": "Vocabulary Id"
+          },
+          "version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version"
+          },
+          "concepts": {
+            "type": "integer",
+            "title": "Concepts"
+          }
+        },
+        "type": "object",
+        "required": [
+          "vocabulary_id",
+          "version",
+          "concepts"
+        ],
+        "title": "VocabularyInfo"
+      },
+      "VocabularyLoadReport": {
+        "properties": {
+          "vocabularies": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": "object",
+            "title": "Vocabularies",
+            "description": "Vocabulary id to the release that was loaded; some vocabularies have no version."
+          },
+          "concepts": {
+            "type": "integer",
+            "title": "Concepts"
+          },
+          "synonyms": {
+            "type": "integer",
+            "title": "Synonyms"
+          },
+          "ancestors": {
+            "type": "integer",
+            "title": "Ancestors"
+          },
+          "relationships": {
+            "type": "integer",
+            "title": "Relationships"
+          },
+          "remapped": {
+            "type": "integer",
+            "title": "Remapped",
+            "description": "Earlier concepts that were merged or renumbered to make room."
+          },
+          "terminology_indexed": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Terminology Indexed"
+          }
+        },
+        "type": "object",
+        "required": [
+          "vocabularies",
+          "concepts",
+          "synonyms",
+          "ancestors",
+          "relationships",
+          "remapped"
+        ],
+        "title": "VocabularyLoadReport"
+      },
+      "VocabularyLoadResponse": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "file_name": {
+            "type": "string",
+            "title": "File Name"
+          },
+          "size_bytes": {
+            "type": "integer",
+            "title": "Size Bytes"
+          },
+          "status": {
+            "$ref": "#/components/schemas/ImportStatus"
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/VocabularyLoadReport"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "file_name",
+          "size_bytes",
+          "status",
+          "summary",
+          "error",
+          "created_at",
+          "finished_at"
+        ],
+        "title": "VocabularyLoadResponse"
       }
     }
   }

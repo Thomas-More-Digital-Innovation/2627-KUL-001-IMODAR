@@ -70,6 +70,8 @@ spec:
               value: http://qdrant:6333
             - name: IMODAR_WAREHOUSE
               value: /warehouse
+            - name: IMODAR_SOURCES
+              value: /sources
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -94,15 +96,20 @@ spec:
           volumeMounts:
             - name: tmp
               mountPath: /tmp
+            # Writable for study imports, which swap in a new file; queries still open it read-only.
             - name: warehouse
               mountPath: /warehouse
-              readOnly: true
+            - name: sources
+              mountPath: /sources
       volumes:
         - name: tmp
           emptyDir: {}
         - name: warehouse
           persistentVolumeClaim:
             claimName: warehouse
+        - name: sources
+          persistentVolumeClaim:
+            claimName: study-sources
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim
@@ -115,7 +122,22 @@ spec:
   accessModes: [ReadWriteOnce]
   resources:
     requests:
-      storage: 20Gi
+      # Standard vocabularies take several GB, and every change briefly needs a second copy plus the
+      # unpacked Athena download. Growing an existing claim needs a StorageClass with allowVolumeExpansion.
+      storage: 50Gi
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: study-sources
+  annotations:
+    # Uploaded study files are the record of every import.
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 50Gi
 ---
 apiVersion: v1
 kind: Service

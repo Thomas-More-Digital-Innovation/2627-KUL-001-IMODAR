@@ -173,8 +173,13 @@ class QueryPlanner:
         self.llm = llm
         self.concept_index = concept_index
         self.value_profiles = wh.value_profile()
-        self.known_concepts = set(wh.query_df("SELECT concept_id FROM omop.concept").concept_id.astype(int))
+        # Looked up per query: with the standard vocabularies there are millions of concepts.
+        self.known_concepts = self._existing_concepts
         self.schema_prompt = format_schema_prompt(wh, self.value_profiles)
+
+    def _existing_concepts(self, ids: set[int]) -> set[int]:
+        frame = self.wh.query_df("SELECT concept_id FROM omop.concept WHERE concept_id IN ?", [sorted(ids)])
+        return set(frame.concept_id.astype(int))
 
     def extract_and_resolve(self, question: str) -> list[Resolution]:
         """Resolve mentions in the question using candidate n-grams against the concept index."""

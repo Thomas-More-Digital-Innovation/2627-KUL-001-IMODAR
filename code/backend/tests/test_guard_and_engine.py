@@ -65,3 +65,40 @@ def test_value_profile_quotes_identifiers(tmp_path):
 def test_engine_times_out(warehouse):
     result = warehouse.execute("SELECT sum(a.range * b.range) FROM range(1000000) a, range(1000000) b", timeout_s=0.05)
     assert "timeout" in result.error
+
+
+@pytest.fixture
+def vocabulary_warehouse(tmp_path):
+    from imodar.ingest.merge import create_empty
+
+    path = tmp_path / "vocab.duckdb"
+    create_empty(path)
+    with duckdb.connect(str(path)) as connection:
+        connection.execute(
+            "INSERT INTO omop.concept VALUES (3000001, 'Synthetic CRP', 'Measurement', 'LOINC', 'Lab Test', 'S', 'X-1')"
+        )
+    opened = Warehouse(path)
+    yield opened
+    opened.con.close()
+
+
+def _lookup(warehouse):
+    def existing(ids):
+        frame = warehouse.query_df("SELECT concept_id FROM omop.concept WHERE concept_id IN ?", [sorted(ids)])
+        return set(frame.concept_id.astype(int))
+
+    return existing
+
+
+@pytest.mark.parametrize(
+    "sql,ok",
+    [
+        ("SELECT count(*) FROM omop.measurement WHERE measurement_concept_id = 3000001", True),
+        ("SELECT count(*) FROM omop.measurement WHERE measurement_concept_id = 3000002", False),
+        ("SELECT count(*) FROM omop.measurement WHERE measurement_concept_id IN (3000001, 4000000)", False),
+        ("SELECT count(*) FROM omop.person WHERE age_years > 65", True),
+    ],
+)
+def test_guard_checks_standard_concept_ids_through_a_lookup(vocabulary_warehouse, sql, ok):
+    report = validate(sql, vocabulary_warehouse.schema, _lookup(vocabulary_warehouse))
+    assert report.ok is ok, report.errors

@@ -3,20 +3,26 @@
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from functools import lru_cache
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import OperationalError
+from sqlalchemy.orm import Session
 
 from ..auth.security import cipher
+from ..db.session import get_engine
 from ..engine import Warehouse
+from ..ingest import service, vocabulary_service
 from ..pipeline import Pipeline
 from .auth import require_user
 from .auth import router as auth_router
 from .contracts import AnalysisRequest, AnalysisResponse, HealthResponse, Study
 from .mapping import to_response
+from .mappings import router as mappings_router
+from .studies import router as studies_router
+from .vocabularies import router as vocabularies_router
+from .warehouse_state import state
 
 logger = logging.getLogger(__name__)
 
@@ -24,12 +30,21 @@ logger = logging.getLogger(__name__)
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     cipher()  # Fail at startup rather than at the first sign-in.
+    try:
+        with Session(get_engine()) as db:
+            service.recover(db)
+            vocabulary_service.recover(db)
+    except OperationalError:
+        logger.exception("Could not recover interrupted study imports")
     yield
 
 
 # TODO: add per-study authorisation; every signed-in user can currently query every study.
 app = FastAPI(title="IMODAR API", version="0.1.0", lifespan=lifespan)
 app.include_router(auth_router)
+app.include_router(studies_router)
+app.include_router(mappings_router)
+app.include_router(vocabularies_router)
 
 
 @app.exception_handler(OperationalError)
@@ -38,19 +53,9 @@ def database_unavailable(_: Request, error: OperationalError) -> JSONResponse:
     return JSONResponse({"detail": "The application database is unavailable."}, 503)
 
 
-@lru_cache
-def _warehouse() -> Warehouse:
-    return Warehouse()
-
-
-@lru_cache
-def _pipeline() -> Pipeline:
-    return Pipeline(wh=_warehouse())
-
-
 def get_warehouse() -> Warehouse:
     try:
-        return _warehouse()
+        return state.warehouse()
     except FileNotFoundError as error:
         logger.exception("Warehouse unavailable")
         raise HTTPException(503, "The data warehouse is unavailable.") from error
@@ -58,7 +63,7 @@ def get_warehouse() -> Warehouse:
 
 def get_pipeline(_: Annotated[Warehouse, Depends(get_warehouse)]) -> Pipeline:
     try:
-        return _pipeline()
+        return state.pipeline()
     except RuntimeError as error:
         logger.exception("Terminology service unavailable")
         raise HTTPException(503, "The terminology service is unavailable.") from error

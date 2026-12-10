@@ -27,8 +27,8 @@ class CsvLongImporter(Importer):
         return FilePreview(items=sorted(pd.read_csv(path, dtype=str)["analyte"].dropna().unique()))
 
     def parse(self, ctx: ImportContext, path: Path, options: CsvLongOptions) -> None:
-        for row in pd.read_csv(path, dtype=str).itertuples():
-            source_id = ctx.patient(row.patient)
+        frame = pd.read_csv(path, dtype=str)
+        for source_id, row in zip(ctx.patient_ids(frame["patient"]), frame.itertuples(), strict=True):
             if source_id is None or row.analyte not in options.analyte_map:
                 continue
             ctx.add_measurement(

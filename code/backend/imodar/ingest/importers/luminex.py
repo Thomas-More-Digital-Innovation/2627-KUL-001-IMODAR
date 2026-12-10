@@ -9,6 +9,8 @@ from pydantic import BaseModel, Field
 
 from ..context import ImportContext
 from ..importer import FilePreview, Importer, widget
+from ..suggest import Suggester, Suggestion
+from ..suggest.analytes import suggest_analytes
 from ..values import IngestError, is_null, parse_number
 
 
@@ -43,18 +45,24 @@ class LuminexImporter(Importer):
         _, _, analytes, _ = _read(path)
         return FilePreview(items=[a for a in analytes[1:] if a])
 
+    def suggest(self, path: Path, options: dict, suggester: Suggester) -> Suggestion:
+        return suggest_analytes(self.preview(path).items, suggester)
+
     def parse(self, ctx: ImportContext, path: Path, options: LuminexOptions) -> None:
         name = path.name
         frame, header, analytes, unit = _read(path)
         for analyte in analytes[1:]:
             if analyte and analyte not in options.analyte_map:
-                ctx.log(name, f"analyte '{analyte}' not mapped -> skipped", "ERROR")
+                ctx.log(name, "analyte not mapped -> skipped", "ERROR", option="analyte_map", item=analyte)
 
         samples = 0
-        for i in range(header + 1, len(frame)):
-            source_id = ctx.patient(frame.iat[i, 0])
-            if source_id is None:
-                continue  # footer or legend rows
+        ids = ctx.patient_ids(frame.iloc[header + 1 :, 0])
+        for i, source_id in enumerate(ids, start=header + 1):
+            readings = [parse_number(frame.iat[i, j]) for j in range(1, len(analytes))]
+            if source_id is None or all(n.value is None and n.flag is None for n in readings):
+                if source_id is not None:  # footers and legends have text in the first column only
+                    ctx.log(name, f"row '{source_id[:40]}' has no readings and is not a sample -> skipped")
+                continue
             samples += 1
             person_id = ctx.person(source_id)["person_id"]
             baseline = f"{source_id}_baseline"
@@ -66,7 +74,7 @@ class LuminexImporter(Importer):
             for j, analyte in enumerate(analytes):
                 if j == 0 or analyte not in options.analyte_map:
                     continue
-                number = parse_number(frame.iat[i, j])
+                number = readings[j - 1]
                 if number.value is None and number.flag is None:
                     continue
                 ctx.add_measurement(

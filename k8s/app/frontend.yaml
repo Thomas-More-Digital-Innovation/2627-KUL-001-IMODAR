@@ -35,6 +35,9 @@ spec:
           env:
             - name: BACKEND_URL
               value: http://backend:8000
+            # Uploads stream through the API proxy, which enforces the real limits; adapter-node's default is 512 KB.
+            - name: BODY_SIZE_LIMIT
+              value: 5G
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

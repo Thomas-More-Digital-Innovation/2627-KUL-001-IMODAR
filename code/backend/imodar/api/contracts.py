@@ -1,10 +1,12 @@
 """Public HTTP contracts; the frontend types are generated from these models."""
 
+from datetime import datetime
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-from ..db.models import Role
+from ..db.models import ImportStatus, Role
+from ..ingest.manifest import StudyManifest, StudyMetadata
 
 
 class HealthResponse(BaseModel):
@@ -118,3 +120,138 @@ class CurrentUser(BaseModel):
 class ChangePasswordRequest(BaseModel):
     current_password: str = Field(max_length=128)
     new_password: str = Field(min_length=12, max_length=128)
+
+
+class CreateStudyImportRequest(StudyMetadata):
+    pass
+
+
+class UploadedFile(BaseModel):
+    id: int
+    file_name: str
+    size_bytes: int
+    sha256: str
+    uploaded_at: datetime
+
+
+class ImportSummary(BaseModel):
+    counts: dict[str, int]
+    errors: int
+    warnings: int
+    terminology_indexed: bool | None = Field(None, description="False when the vocabulary search index is stale.")
+
+
+class StudyImportResponse(BaseModel):
+    id: int
+    study_id: str
+    status: ImportStatus
+    manifest: StudyManifest
+    files: list[UploadedFile]
+    summary: ImportSummary | None
+    error: str | None
+    created_at: datetime
+    finished_at: datetime | None
+    in_warehouse: bool = Field(description="False for a succeeded import whose study is no longer in the warehouse.")
+
+
+class AdminStudy(BaseModel):
+    study_id: str
+    study_name: str
+    n_participants: int | None
+    modalities: str
+    status: Literal["imported", "missing", "draft", "queued", "running", "failed"] = Field(
+        description="'imported' when the study is in the warehouse; 'missing' when its import succeeded but it is not."
+    )
+    import_id: int | None = Field(None, description="Null for studies that predate imports from the UI.")
+
+
+class ImporterInfo(BaseModel):
+    key: str
+    label: str
+    description: str
+    extensions: list[str]
+    options_schema: dict[str, Any] = Field(description="JSON Schema of the importer's options, with x-widget hints.")
+    suggests: bool = Field(description="Whether the importer can pre-fill its options.")
+
+
+class Concept(BaseModel):
+    concept_id: int
+    concept_name: str
+    domain_id: str
+    vocabulary_id: str
+    concept_code: str | None
+
+
+class IngestLogLine(BaseModel):
+    file_name: str
+    level: Literal["INFO", "WARN", "ERROR"]
+    message: str
+    entry: int | None = Field(None, description="Index of the file mapping in the manifest the line is about.")
+    option: str | None = Field(None, description="Importer setting at fault, such as 'columns' or 'id_column'.")
+    item: str | None = Field(None, description="Column or analyte within that setting.")
+
+
+class DryRunResponse(BaseModel):
+    counts: dict[str, int]
+    errors: int
+    warnings: int
+    log: list[IngestLogLine]
+
+
+class VocabularyInfo(BaseModel):
+    vocabulary_id: str
+    version: str | None
+    concepts: int
+
+
+class VocabularyLoadReport(BaseModel):
+    vocabularies: dict[str, str | None] = Field(
+        description="Vocabulary id to the release that was loaded; some vocabularies have no version."
+    )
+    concepts: int
+    synonyms: int
+    ancestors: int
+    relationships: int
+    remapped: int = Field(description="Earlier concepts that were merged or renumbered to make room.")
+    terminology_indexed: bool | None = None
+
+
+class VocabularyLoadResponse(BaseModel):
+    id: int
+    file_name: str
+    size_bytes: int
+    status: ImportStatus
+    summary: VocabularyLoadReport | None
+    error: str | None
+    created_at: datetime
+    finished_at: datetime | None
+
+
+class VocabulariesResponse(BaseModel):
+    vocabularies: list[VocabularyInfo]
+    loads: list[VocabularyLoadResponse]
+
+
+class SuggestionRequest(BaseModel):
+    options: dict[str, Any] = Field(default_factory=dict, description="What the admin chose so far, such as the sheet.")
+
+
+class SuggestedConcept(BaseModel):
+    concept_id: int
+    concept_name: str
+    domain_id: str
+    vocabulary_id: str
+    concept_code: str | None
+    score: float
+
+
+class MappingNote(BaseModel):
+    confidence: float = Field(ge=0, le=1)
+    source: Literal["memory", "rules", "lexical", "embedding", "llm"]
+    reason: str
+    alternatives: list[SuggestedConcept]
+
+
+class SuggestionResponse(BaseModel):
+    options: dict[str, Any]
+    notes: dict[str, MappingNote] = Field(description="Per column or analyte: why it was suggested.")

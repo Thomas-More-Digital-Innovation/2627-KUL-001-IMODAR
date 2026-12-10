@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import datetime as dt
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from .values import IngestError, ParsedNumber, normalise_patient_id, person_id_for
+from .values import IngestError, ParsedNumber, normalise_patient_ids, person_id_for
 
 LogLevel = Literal["INFO", "WARN", "ERROR"]
 GENDER_CONCEPTS = {"M": 8507, "F": 8532}
@@ -18,6 +19,9 @@ class LogEntry:
     level: LogLevel
     message: str
     count: int = 1
+    entry: int | None = None  # index of the file mapping in the manifest
+    option: str | None = None  # importer setting the entry is about, such as "columns"
+    item: str | None = None  # column or analyte within that setting
 
     @property
     def text(self) -> str:
@@ -31,7 +35,6 @@ class ImportContext:
     study_id: str
     concept_ids: set[int]
     concept_codes: dict[str, int]
-    free_form_patient_ids: bool = False
     new_concepts: dict[int, int] = field(default_factory=dict)  # placeholder (< 0) -> assigned concept_id
     persons: dict[int, dict] = field(default_factory=dict)
     specimens: dict[str, dict] = field(default_factory=dict)
@@ -42,14 +45,24 @@ class ImportContext:
     radiology_series: list[dict] = field(default_factory=list)
     synonyms: list[dict] = field(default_factory=list)
     log_entries: list[LogEntry] = field(default_factory=list)
+    current_entry: int | None = None  # set by the merge step while one file mapping is parsed
 
-    def log(self, file_name: str, message: str, level: LogLevel = "WARN") -> None:
-        """Record an anomaly; repeats collapse into one entry with a counter."""
+    def log(
+        self,
+        file_name: str,
+        message: str,
+        level: LogLevel = "WARN",
+        *,
+        option: str | None = None,
+        item: str | None = None,
+    ) -> None:
+        """Record an anomaly, saying where it is when known; repeats collapse into one entry."""
+        key = (file_name, level, message, self.current_entry, option, item)
         for entry in self.log_entries:
-            if (entry.file_name, entry.level, entry.message) == (file_name, level, message):
+            if (entry.file_name, entry.level, entry.message, entry.entry, entry.option, entry.item) == key:
                 entry.count += 1
                 return
-        self.log_entries.append(LogEntry(file_name, level, message))
+        self.log_entries.append(LogEntry(file_name, level, message, 1, self.current_entry, option, item))
 
     # ---------------------------------------------------------------- vocabulary
     def concept(self, concept_id: int) -> int:
@@ -81,12 +94,16 @@ class ImportContext:
         return key, False
 
     # ---------------------------------------------------------------- people and samples
-    def patient(self, raw: Any) -> str | None:
-        return normalise_patient_id(raw, self.free_form_patient_ids)
+    def patient_ids(self, values: Iterable[Any]) -> list[str | None]:
+        """Normalise a whole ID column at once; blank cells become None."""
+        return normalise_patient_ids(values)
 
     def person(self, source_id: str) -> dict:
         person_id = person_id_for(self.study_id, source_id)
-        if person_id not in self.persons:
+        existing = self.persons.get(person_id)
+        if existing is not None and existing["person_source_value"] != source_id:
+            raise IngestError(f"Patient IDs {existing['person_source_value']} and {source_id} map to the same person.")
+        if existing is None:
             self.persons[person_id] = dict(
                 person_id=person_id,
                 person_source_value=source_id,
@@ -129,6 +146,13 @@ class ImportContext:
         return source_value
 
     # ---------------------------------------------------------------- facts
+    def add_cohort_condition(self, person_ids: Iterable[int], concept_id: int | None) -> None:
+        """One condition row per patient for a diagnosis the whole cohort of a file shares."""
+        if concept_id is None:
+            return
+        for person_id in dict.fromkeys(person_ids):
+            self.add_condition(person_id, concept_id, "Study cohort", None, "Primary study diagnosis")
+
     def add_condition(
         self, person_id: int, concept_id: int, source_value: str, start_date: dt.date | None, status: str
     ) -> None:

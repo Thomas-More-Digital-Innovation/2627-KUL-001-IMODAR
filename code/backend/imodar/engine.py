@@ -40,6 +40,32 @@ def _count_query(query: exp.Query) -> str:
     return exp.select(exp.Count(this=exp.Star())).from_(query.subquery("counted")).sql(dialect=DIALECT)
 
 
+# Defence in depth (the SQL guard is the first line):
+#  * read-only file handle            -> no writes possible
+#  * external access disabled         -> no read_csv/read_parquet/httpfs/ATTACH of other files
+#  * no extension auto-install/load   -> no new capabilities at runtime
+#  * configuration locked             -> the above cannot be SET back by a query
+READ_ONLY_CONFIG = {
+    "enable_external_access": False,
+    "autoinstall_known_extensions": False,
+    "autoload_known_extensions": False,
+}
+
+
+def open_read_only(path: Path) -> duckdb.DuckDBPyConnection:
+    """Open the warehouse read-only and sandboxed.
+
+    DuckDB shares one instance per file and refuses a second connection with other settings, so every
+    reader uses this. The symlink is resolved because each import writes a new file version: reopening
+    the same path would hand back the cached instance of the previous version.
+    """
+    con = duckdb.connect(str(path.resolve()), read_only=True, config=READ_ONLY_CONFIG)
+    # Locking is per instance: later connections to an already-open file find it locked.
+    if not con.execute("SELECT current_setting('lock_configuration')").fetchall()[0][0]:
+        con.execute("SET lock_configuration = true")
+    return con
+
+
 @dataclass
 class ExecResult:
     sql: str
@@ -56,22 +82,8 @@ class ExecResult:
 class Warehouse:
     def __init__(self, path: Path = config.DB_PATH):
         if not Path(path).exists():
-            raise FileNotFoundError(f"{path} not found - build it with the PoC ingest and set IMODAR_WAREHOUSE")
-        # Defence in depth (the SQL guard is the first line):
-        #  * read-only file handle            -> no writes possible
-        #  * external access disabled         -> no read_csv/read_parquet/httpfs/ATTACH of other files
-        #  * no extension auto-install/load   -> no new capabilities at runtime
-        #  * configuration locked             -> the above cannot be SET back by a query
-        self.con = duckdb.connect(
-            str(path),
-            read_only=True,
-            config={
-                "enable_external_access": False,
-                "autoinstall_known_extensions": False,
-                "autoload_known_extensions": False,
-            },
-        )
-        self.con.execute("SET lock_configuration = true")
+            raise FileNotFoundError(f"{path} not found - import a study in the admin UI or set IMODAR_WAREHOUSE")
+        self.con = open_read_only(Path(path))
         self.path = Path(path)
         self.schema = self._load_schema()
 
@@ -109,7 +121,7 @@ class Warehouse:
                         prof[f"{s}.{t}.{c}"] = vals
         return prof
 
-    def query_df(self, sql: str, params: list | None = None) -> pd.DataFrame:
+    def query_df(self, sql: str, params: list | dict | None = None) -> pd.DataFrame:
         """Internal trusted queries (not LLM generated)."""
         return self.con.cursor().execute(sql, params or []).df()
 

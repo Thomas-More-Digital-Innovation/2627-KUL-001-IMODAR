@@ -164,6 +164,334 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/admin/studies": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Admin Studies
+         * @description List warehouse studies and imports that have not reached the warehouse yet.
+         */
+        get: operations["list_admin_studies_api_admin_studies_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/studies/{study_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete Study
+         * @description Permanently remove a study from the warehouse, with its import and uploaded files.
+         */
+        delete: operations["delete_study_api_admin_studies__study_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/study-imports": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create Study Import
+         * @description Start an import for a new study ID.
+         */
+        post: operations["create_study_import_api_admin_study_imports_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/study-imports/{import_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Study Import
+         * @description Return an import and its status.
+         */
+        get: operations["get_study_import_api_admin_study_imports__import_id__get"];
+        put?: never;
+        post?: never;
+        /**
+         * Discard Study Import
+         * @description Discard an import that never reached the warehouse, with its uploaded files.
+         */
+        delete: operations["discard_study_import_api_admin_study_imports__import_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/study-imports/{import_id}/files": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Upload File
+         * @description Upload a source file; it is stored once and never overwritten.
+         */
+        post: operations["upload_file_api_admin_study_imports__import_id__files_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/study-imports/{import_id}/files/{file_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Remove File
+         * @description Remove an uploaded file that is not mapped.
+         */
+        delete: operations["remove_file_api_admin_study_imports__import_id__files__file_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/study-imports/{import_id}/files/{file_id}/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Preview File
+         * @description Describe a file as the given importer reads it, to fill in the mapping form.
+         */
+        get: operations["preview_file_api_admin_study_imports__import_id__files__file_id__preview_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/study-imports/{import_id}/manifest": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Save Manifest
+         * @description Save the study details and file mappings.
+         */
+        put: operations["save_manifest_api_admin_study_imports__import_id__manifest_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/study-imports/{import_id}/dry-run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Dry Run
+         * @description Parse every file as mapped and report what would be imported; nothing is written.
+         */
+        post: operations["dry_run_api_admin_study_imports__import_id__dry_run_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/study-imports/{import_id}/reopen": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Reopen Import
+         * @description Turn a succeeded import whose study is missing from the warehouse back into a draft to import again.
+         */
+        post: operations["reopen_import_api_admin_study_imports__import_id__reopen_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/study-imports/{import_id}/run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Run Import
+         * @description Queue the import; poll the import for its outcome.
+         */
+        post: operations["run_import_api_admin_study_imports__import_id__run_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/importers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Importers
+         * @description List the importer plug-ins and the JSON Schema of their options.
+         */
+        get: operations["list_importers_api_admin_importers_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/concepts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Search Concepts
+         * @description Search the warehouse vocabulary by name, synonym or code, or look concepts up by id.
+         */
+        get: operations["search_concepts_api_admin_concepts_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/study-imports/{import_id}/files/{file_id}/suggest": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Suggest Mapping
+         * @description Pre-fill the mapping from earlier imports, concept search and a review by the local model.
+         */
+        post: operations["suggest_mapping_api_admin_study_imports__import_id__files__file_id__suggest_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/vocabularies": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Vocabularies
+         * @description List the vocabularies in the warehouse and the latest loads.
+         */
+        get: operations["list_vocabularies_api_admin_vocabularies_get"];
+        put?: never;
+        /**
+         * Upload Vocabularies
+         * @description Upload an Athena download and load it in the background; poll the load for its outcome.
+         */
+        post: operations["upload_vocabularies_api_admin_vocabularies_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/vocabularies/loads/{load_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Load
+         * @description Return one load and its status.
+         */
+        get: operations["get_load_api_admin_vocabularies_loads__load_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/health": {
         parameters: {
             query?: never;
@@ -228,6 +556,28 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** AdminStudy */
+        AdminStudy: {
+            /** Study Id */
+            study_id: string;
+            /** Study Name */
+            study_name: string;
+            /** N Participants */
+            n_participants: number | null;
+            /** Modalities */
+            modalities: string;
+            /**
+             * Status
+             * @description 'imported' when the study is in the warehouse; 'missing' when its import succeeded but it is not.
+             * @enum {string}
+             */
+            status: "imported" | "missing" | "draft" | "queued" | "running" | "failed";
+            /**
+             * Import Id
+             * @description Null for studies that predate imports from the UI.
+             */
+            import_id?: number | null;
+        };
         /** AnalysisRequest */
         AnalysisRequest: {
             /** Question */
@@ -277,6 +627,16 @@ export interface components {
             /** Attempts */
             attempts: number;
         };
+        /** Body_upload_file_api_admin_study_imports__import_id__files_post */
+        Body_upload_file_api_admin_study_imports__import_id__files_post: {
+            /** File */
+            file: string;
+        };
+        /** Body_upload_vocabularies_api_admin_vocabularies_post */
+        Body_upload_vocabularies_api_admin_vocabularies_post: {
+            /** File */
+            file: string;
+        };
         /** ChangePasswordRequest */
         ChangePasswordRequest: {
             /** Current Password */
@@ -289,6 +649,46 @@ export interface components {
             /** Code */
             code: string;
         };
+        /** ColumnPreview */
+        ColumnPreview: {
+            /** Name */
+            name: string;
+            /** Distinct Count */
+            distinct_count: number;
+            /** Values */
+            values: string[];
+        };
+        /** Concept */
+        Concept: {
+            /** Concept Id */
+            concept_id: number;
+            /** Concept Name */
+            concept_name: string;
+            /** Domain Id */
+            domain_id: string;
+            /** Vocabulary Id */
+            vocabulary_id: string;
+            /** Concept Code */
+            concept_code: string | null;
+        };
+        /** CreateStudyImportRequest */
+        CreateStudyImportRequest: {
+            /** Study Id */
+            study_id: string;
+            /** Study Name */
+            study_name: string;
+            /** Target Condition */
+            target_condition?: string | null;
+            /** Protocol Type */
+            protocol_type?: string | null;
+            /**
+             * Modalities
+             * @default []
+             */
+            modalities: string[];
+            /** Description */
+            description?: string | null;
+        };
         /** CurrentUser */
         CurrentUser: {
             /** Email */
@@ -297,12 +697,52 @@ export interface components {
             full_name: string;
             role: components["schemas"]["Role"];
         };
+        /** DryRunResponse */
+        DryRunResponse: {
+            /** Counts */
+            counts: {
+                [key: string]: number;
+            };
+            /** Errors */
+            errors: number;
+            /** Warnings */
+            warnings: number;
+            /** Log */
+            log: components["schemas"]["IngestLogLine"][];
+        };
         /** EnrolmentResponse */
         EnrolmentResponse: {
             /** Secret */
             secret: string;
             /** Qr Code */
             qr_code: string;
+        };
+        /** FileEntry */
+        FileEntry: {
+            /** File Id */
+            file_id: number;
+            /** Importer */
+            importer: string;
+            /**
+             * Options
+             * @default {}
+             */
+            options: {
+                [key: string]: unknown;
+            };
+        };
+        /** FilePreview */
+        FilePreview: {
+            /**
+             * Sheets
+             * @default []
+             */
+            sheets: components["schemas"]["SheetPreview"][];
+            /**
+             * Items
+             * @default []
+             */
+            items: string[];
         };
         /** Graph */
         Graph: {
@@ -346,6 +786,77 @@ export interface components {
              */
             status: "ok";
         };
+        /**
+         * ImportStatus
+         * @enum {string}
+         */
+        ImportStatus: "draft" | "queued" | "running" | "succeeded" | "failed";
+        /** ImportSummary */
+        ImportSummary: {
+            /** Counts */
+            counts: {
+                [key: string]: number;
+            };
+            /** Errors */
+            errors: number;
+            /** Warnings */
+            warnings: number;
+            /**
+             * Terminology Indexed
+             * @description False when the vocabulary search index is stale.
+             */
+            terminology_indexed?: boolean | null;
+        };
+        /** ImporterInfo */
+        ImporterInfo: {
+            /** Key */
+            key: string;
+            /** Label */
+            label: string;
+            /** Description */
+            description: string;
+            /** Extensions */
+            extensions: string[];
+            /**
+             * Options Schema
+             * @description JSON Schema of the importer's options, with x-widget hints.
+             */
+            options_schema: {
+                [key: string]: unknown;
+            };
+            /**
+             * Suggests
+             * @description Whether the importer can pre-fill its options.
+             */
+            suggests: boolean;
+        };
+        /** IngestLogLine */
+        IngestLogLine: {
+            /** File Name */
+            file_name: string;
+            /**
+             * Level
+             * @enum {string}
+             */
+            level: "INFO" | "WARN" | "ERROR";
+            /** Message */
+            message: string;
+            /**
+             * Entry
+             * @description Index of the file mapping in the manifest the line is about.
+             */
+            entry?: number | null;
+            /**
+             * Option
+             * @description Importer setting at fault, such as 'columns' or 'id_column'.
+             */
+            option?: string | null;
+            /**
+             * Item
+             * @description Column or analyte within that setting.
+             */
+            item?: string | null;
+        };
         /** LoginRequest */
         LoginRequest: {
             /** Email */
@@ -365,6 +876,47 @@ export interface components {
              * @enum {string}
              */
             next: "enrol" | "verify";
+        };
+        /** MappingNote */
+        MappingNote: {
+            /** Confidence */
+            confidence: number;
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "memory" | "rules" | "lexical" | "embedding" | "llm";
+            /** Reason */
+            reason: string;
+            /** Alternatives */
+            alternatives: components["schemas"]["SuggestedConcept"][];
+        };
+        /**
+         * NewConcept
+         * @description A concept the warehouse lacks; options refer to it by its negative placeholder id until merge.
+         */
+        NewConcept: {
+            /** Placeholder Id */
+            placeholder_id: number;
+            /** Name */
+            name: string;
+            /**
+             * Domain
+             * @enum {string}
+             */
+            domain: "Condition" | "Measurement" | "Observation" | "Specimen";
+            /**
+             * Concept Class
+             * @default Clinical Observation
+             */
+            concept_class: string;
+            /**
+             * Synonyms
+             * @default []
+             */
+            synonyms: string[];
+            /** Parent Id */
+            parent_id?: number | null;
         };
         /** RecoveryCodesResponse */
         RecoveryCodesResponse: {
@@ -415,6 +967,15 @@ export interface components {
          * @enum {string}
          */
         Role: "intern" | "researcher" | "admin";
+        /** SheetPreview */
+        SheetPreview: {
+            /** Name */
+            name: string;
+            /** Row Count */
+            row_count: number;
+            /** Columns */
+            columns: components["schemas"]["ColumnPreview"][];
+        };
         /** Study */
         Study: {
             /** Study Id */
@@ -425,6 +986,115 @@ export interface components {
             n_participants: number;
             /** Modalities */
             modalities: string;
+        };
+        /** StudyImportResponse */
+        StudyImportResponse: {
+            /** Id */
+            id: number;
+            /** Study Id */
+            study_id: string;
+            status: components["schemas"]["ImportStatus"];
+            manifest: components["schemas"]["StudyManifest"];
+            /** Files */
+            files: components["schemas"]["UploadedFile"][];
+            summary: components["schemas"]["ImportSummary"] | null;
+            /** Error */
+            error: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Finished At */
+            finished_at: string | null;
+            /**
+             * In Warehouse
+             * @description False for a succeeded import whose study is no longer in the warehouse.
+             */
+            in_warehouse: boolean;
+        };
+        /** StudyManifest */
+        StudyManifest: {
+            /** Study Id */
+            study_id: string;
+            /** Study Name */
+            study_name: string;
+            /** Target Condition */
+            target_condition?: string | null;
+            /** Protocol Type */
+            protocol_type?: string | null;
+            /**
+             * Modalities
+             * @default []
+             */
+            modalities: string[];
+            /** Description */
+            description?: string | null;
+            /**
+             * Files
+             * @default []
+             */
+            files: components["schemas"]["FileEntry"][];
+            /**
+             * New Concepts
+             * @default []
+             */
+            new_concepts: components["schemas"]["NewConcept"][];
+        };
+        /** SuggestedConcept */
+        SuggestedConcept: {
+            /** Concept Id */
+            concept_id: number;
+            /** Concept Name */
+            concept_name: string;
+            /** Domain Id */
+            domain_id: string;
+            /** Vocabulary Id */
+            vocabulary_id: string;
+            /** Concept Code */
+            concept_code: string | null;
+            /** Score */
+            score: number;
+        };
+        /** SuggestionRequest */
+        SuggestionRequest: {
+            /**
+             * Options
+             * @description What the admin chose so far, such as the sheet.
+             */
+            options?: {
+                [key: string]: unknown;
+            };
+        };
+        /** SuggestionResponse */
+        SuggestionResponse: {
+            /** Options */
+            options: {
+                [key: string]: unknown;
+            };
+            /**
+             * Notes
+             * @description Per column or analyte: why it was suggested.
+             */
+            notes: {
+                [key: string]: components["schemas"]["MappingNote"];
+            };
+        };
+        /** UploadedFile */
+        UploadedFile: {
+            /** Id */
+            id: number;
+            /** File Name */
+            file_name: string;
+            /** Size Bytes */
+            size_bytes: number;
+            /** Sha256 */
+            sha256: string;
+            /**
+             * Uploaded At
+             * Format: date-time
+             */
+            uploaded_at: string;
         };
         /** ValidationError */
         ValidationError: {
@@ -438,6 +1108,67 @@ export interface components {
             input?: unknown;
             /** Context */
             ctx?: Record<string, never>;
+        };
+        /** VocabulariesResponse */
+        VocabulariesResponse: {
+            /** Vocabularies */
+            vocabularies: components["schemas"]["VocabularyInfo"][];
+            /** Loads */
+            loads: components["schemas"]["VocabularyLoadResponse"][];
+        };
+        /** VocabularyInfo */
+        VocabularyInfo: {
+            /** Vocabulary Id */
+            vocabulary_id: string;
+            /** Version */
+            version: string | null;
+            /** Concepts */
+            concepts: number;
+        };
+        /** VocabularyLoadReport */
+        VocabularyLoadReport: {
+            /**
+             * Vocabularies
+             * @description Vocabulary id to the release that was loaded; some vocabularies have no version.
+             */
+            vocabularies: {
+                [key: string]: string | null;
+            };
+            /** Concepts */
+            concepts: number;
+            /** Synonyms */
+            synonyms: number;
+            /** Ancestors */
+            ancestors: number;
+            /** Relationships */
+            relationships: number;
+            /**
+             * Remapped
+             * @description Earlier concepts that were merged or renumbered to make room.
+             */
+            remapped: number;
+            /** Terminology Indexed */
+            terminology_indexed?: boolean | null;
+        };
+        /** VocabularyLoadResponse */
+        VocabularyLoadResponse: {
+            /** Id */
+            id: number;
+            /** File Name */
+            file_name: string;
+            /** Size Bytes */
+            size_bytes: number;
+            status: components["schemas"]["ImportStatus"];
+            summary: components["schemas"]["VocabularyLoadReport"] | null;
+            /** Error */
+            error: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Finished At */
+            finished_at: string | null;
         };
     };
     responses: never;
@@ -705,6 +1436,810 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    list_admin_studies_api_admin_studies_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminStudy"][];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not an administrator */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    delete_study_api_admin_studies__study_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                study_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not an administrator */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_study_import_api_admin_study_imports_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateStudyImportRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StudyImportResponse"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not an administrator */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_study_import_api_admin_study_imports__import_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                import_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StudyImportResponse"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not an administrator */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    discard_study_import_api_admin_study_imports__import_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                import_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not an administrator */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    upload_file_api_admin_study_imports__import_id__files_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                import_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": components["schemas"]["Body_upload_file_api_admin_study_imports__import_id__files_post"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UploadedFile"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not an administrator */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    remove_file_api_admin_study_imports__import_id__files__file_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                import_id: number;
+                file_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not an administrator */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    preview_file_api_admin_study_imports__import_id__files__file_id__preview_get: {
+        parameters: {
+            query: {
+                importer: string;
+            };
+            header?: never;
+            path: {
+                import_id: number;
+                file_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FilePreview"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not an administrator */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    save_manifest_api_admin_study_imports__import_id__manifest_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                import_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StudyManifest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StudyImportResponse"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not an administrator */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    dry_run_api_admin_study_imports__import_id__dry_run_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                import_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DryRunResponse"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not an administrator */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    reopen_import_api_admin_study_imports__import_id__reopen_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                import_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StudyImportResponse"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not an administrator */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    run_import_api_admin_study_imports__import_id__run_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                import_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StudyImportResponse"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not an administrator */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_importers_api_admin_importers_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImporterInfo"][];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not an administrator */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    search_concepts_api_admin_concepts_get: {
+        parameters: {
+            query?: {
+                q?: string;
+                ids?: number[] | null;
+                domain?: string | null;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Concept"][];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not an administrator */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Warehouse unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    suggest_mapping_api_admin_study_imports__import_id__files__file_id__suggest_post: {
+        parameters: {
+            query: {
+                importer: string;
+            };
+            header?: never;
+            path: {
+                import_id: number;
+                file_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SuggestionRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SuggestionResponse"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not an administrator */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_vocabularies_api_admin_vocabularies_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VocabulariesResponse"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not an administrator */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    upload_vocabularies_api_admin_vocabularies_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": components["schemas"]["Body_upload_vocabularies_api_admin_vocabularies_post"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VocabularyLoadResponse"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not an administrator */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_load_api_admin_vocabularies_loads__load_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                load_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VocabularyLoadResponse"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not an administrator */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
             };
         };
     };

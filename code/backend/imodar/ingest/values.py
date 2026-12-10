@@ -5,18 +5,27 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import math
-import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
 
 import pandas as pd
 
 NULL_TOKENS = {"", "nvt", "n/a", "na", "nan", "none", "-", "--", "nd", "n.d."}
-_IMO_ID = re.compile(r"IMO[\s_-]?(\d{3})[\s_-](\d{3})", re.I)
+_HASHED_ID_BASE = 10**15
+_HASHED_ID_SPAN = 8 * 10**15
 
 
 class IngestError(Exception):
-    """A problem the admin can fix; the message is shown to them, so it must not contain paths."""
+    """A problem the admin can fix; the message is shown to them, so it must not contain paths.
+
+    ``option`` names the importer setting at fault and ``item`` the column or analyte within it, so
+    the mapping form can point at the exact place.
+    """
+
+    def __init__(self, message: str, *, option: str | None = None, item: str | None = None):
+        super().__init__(message)
+        self.option, self.item = option, item
 
 
 def is_null(value: Any) -> bool:
@@ -75,20 +84,24 @@ def to_date(value: Any) -> dt.date | None:
     return None if pd.isna(stamp) else stamp.date()
 
 
-def normalise_patient_id(raw: Any, free_form: bool) -> str | None:
-    """IMO studies use 'IMO-001-005'-style IDs; anything else is a footer or legend row unless free_form."""
-    if is_null(raw):
+def normalise_patient_ids(values: Iterable[Any]) -> list[str | None]:
+    """Take patient IDs as written, whatever the study's scheme; blank cells become None."""
+    return [_patient_id(value) for value in values]
+
+
+def _patient_id(value: Any) -> str | None:
+    if is_null(value):
         return None
-    match = _IMO_ID.search(str(raw))
-    if match:
-        return f"IMO-{match.group(1)}-{match.group(2)}"
-    return str(raw).strip() if free_form else None
+    # One sheet stores 12 as a number and another as text; spreadsheets often turn it into 12.0.
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
+    return str(value).strip() or None
 
 
 def person_id_for(study_id: str, source_id: str) -> int:
-    # IMO IDs keep the PoC formula so imported rows line up with the warehouse that was copied from it.
-    match = _IMO_ID.fullmatch(source_id)
-    if match:
-        return int(match.group(1)) * 100_000 + int(match.group(2))
-    digest = int(hashlib.md5(f"{study_id}:{source_id}".encode()).hexdigest()[:10], 16)
-    return 500_000_000 + digest % 100_000_000
+    # A 10^8 range collided by chance once tens of thousands of IDC patients were loaded. This one keeps
+    # collisions negligible while staying below 2^53, so IDs survive JSON in the browser. It sits above
+    # every earlier scheme (small numbers derived from IMO IDs, then a 500M-600M hash range), so rows
+    # imported under those can never clash with new ones.
+    digest = int(hashlib.md5(f"{study_id}:{source_id}".encode()).hexdigest()[:15], 16)
+    return _HASHED_ID_BASE + digest % _HASHED_ID_SPAN
