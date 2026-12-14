@@ -1,13 +1,16 @@
 """Admin access-control endpoints and request scoping on Postgres with a synthetic warehouse."""
 
 from dataclasses import dataclass
+from threading import Barrier, Thread
 
 import duckdb
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import delete
+from sqlalchemy import delete, select
+from sqlalchemy.orm import Session
 
 from imodar import config
+from imodar.access import LOCAL_CONCEPT_BASE
 from imodar.api import main, studies
 from imodar.api.auth import Principal, require_user
 from imodar.api.main import app
@@ -166,20 +169,65 @@ def test_update_user_unknown_and_last_admin_protection(client, session, users):
     for payload in (
         {"role": "researcher", "status": "active", "access_level": None},
         {"role": "admin", "status": "suspended", "access_level": None},
-        {"role": "admin", "status": "active", "access_level": 3},
     ):
         assert client.put(f"/api/admin/users/{users.admin.id}", json=payload).status_code == 409, payload
 
-    # An admin with a lowered level does not count as the remaining full-access administrator.
-    lowered = User(email="admin3@example.com", full_name="Admin 3", role=Role.ADMIN, status=UserStatus.ACTIVE)
-    lowered.access_level = 2
-    session.add(lowered)
+    # A suspended admin does not count as an active administrator.
+    session.add(
+        User(email="suspended@example.com", full_name="Suspended", role=Role.ADMIN, status=UserStatus.SUSPENDED)
+    )
     session.commit()
-    payload = {"role": "researcher", "status": "active", "access_level": None}
-    assert client.put(f"/api/admin/users/{users.admin.id}", json=payload).status_code == 409
+    assert (
+        client.put(
+            f"/api/admin/users/{users.admin.id}",
+            json={"role": "researcher", "status": "active", "access_level": None},
+        ).status_code
+        == 409
+    )
 
-    session.add(User(email="admin2@example.com", full_name="Admin 2", role=Role.ADMIN, status=UserStatus.ACTIVE))
+    # Setting an admin's role clears any access_level override and keeps full access.
+    kept = client.put(
+        f"/api/admin/users/{users.admin.id}",
+        json={"role": "admin", "status": "active", "access_level": 3},
+    )
+    assert kept.status_code == 200, kept.text
+    assert (kept.json()["access_level"], kept.json()["effective_level"]) == (None, 6)
+
+    # An existing active admin with a stale access_level override still counts as active and has level 6.
+    stale = User(
+        email="admin3@example.com", full_name="Admin 3", role=Role.ADMIN, status=UserStatus.ACTIVE, access_level=2
+    )
+    session.add(stale)
     session.commit()
+    listed = {u["id"]: u for u in client.get("/api/admin/users").json()}
+    assert listed[stale.id]["effective_level"] == 6
+
+    demoted = client.put(
+        f"/api/admin/users/{users.admin.id}",
+        json={"role": "researcher", "status": "active", "access_level": None},
+    )
+    assert demoted.status_code == 200 and demoted.json()["role"] == "researcher"
+
+
+def test_promoting_overridden_researcher_clears_level_and_allows_demoting_original_admin(client, session, users):
+    overridden = client.put(
+        f"/api/admin/users/{users.researcher.id}",
+        json={"role": "researcher", "status": "active", "access_level": 2},
+    )
+    assert overridden.status_code == 200 and overridden.json()["access_level"] == 2
+
+    promoted = client.put(
+        f"/api/admin/users/{users.researcher.id}",
+        json={"role": "admin", "status": "active", "access_level": 2},
+    )
+    assert promoted.status_code == 200, promoted.text
+    assert (promoted.json()["role"], promoted.json()["access_level"], promoted.json()["effective_level"]) == (
+        "admin",
+        None,
+        6,
+    )
+    session.expire_all()
+    assert session.get(User, users.researcher.id).access_level is None
 
     demoted = client.put(
         f"/api/admin/users/{users.admin.id}",
@@ -300,20 +348,195 @@ def test_list_studies_respects_user_grants(client, users, act_as):
 
 
 def test_role_grants_and_union_with_personal_grants(client, session, users, act_as):
-    schema = main.state.warehouse().schema
+    warehouse = main.state.warehouse()
 
     assert client.put("/api/admin/role-studies/intern", json={"study_ids": ["S-1"]}).status_code == 200
 
     act_as(users.intern)
     assert [s["study_id"] for s in client.get("/api/studies").json()] == ["S-1"]
-    assert access_service.scope_for(session, users.intern.id, schema).study_ids == frozenset({"S-1"})
+    assert access_service.scope_for(session, users.intern.id, warehouse).study_ids == frozenset({"S-1"})
 
     act_as(users.admin)
     assert client.put(f"/api/admin/users/{users.intern.id}/studies", json={"study_ids": ["S-2"]}).status_code == 200
 
     act_as(users.intern)
     assert [s["study_id"] for s in client.get("/api/studies").json()] == ["S-1", "S-2"]
-    assert access_service.scope_for(session, users.intern.id, schema).study_ids == frozenset({"S-1", "S-2"})
+    assert access_service.scope_for(session, users.intern.id, warehouse).study_ids == frozenset({"S-1", "S-2"})
+
+
+def test_list_studies_applies_field_and_modality_restrictions(client, users, act_as):
+    assert (
+        client.put(f"/api/admin/users/{users.intern.id}/studies", json={"study_ids": ["S-1", "S-2"]}).status_code == 200
+    )
+    assert client.put(f"/api/admin/users/{users.researcher.id}/studies", json={"study_ids": ["S-1"]}).status_code == 200
+    assert (
+        client.put(
+            "/api/admin/studies/S-1/fields",
+            json={
+                "fields": [
+                    {"key": "column:catalog.studies.study_name", "level": 3},
+                    {"key": "column:catalog.studies.n_participants", "level": 3},
+                    {"key": "modality:luminex", "level": 3},
+                ]
+            },
+        ).status_code
+        == 200
+    )
+
+    act_as(users.intern)
+    assert client.get("/api/studies").json() == [
+        {"study_id": "S-1", "study_name": "S-1", "n_participants": 0, "modalities": "clinical"},
+        {"study_id": "S-2", "study_name": "Study Two", "n_participants": 1, "modalities": "clinical"},
+    ]
+
+    act_as(users.researcher)
+    assert client.get("/api/studies").json() == [
+        {"study_id": "S-1", "study_name": "Study One", "n_participants": 2, "modalities": "clinical, luminex"},
+    ]
+
+    act_as(users.admin)
+    assert (
+        client.put(
+            "/api/admin/studies/S-1/fields",
+            json={"fields": [{"key": "column:catalog.studies.modalities", "level": 3}]},
+        ).status_code
+        == 200
+    )
+    act_as(users.intern)
+    s1 = {s["study_id"]: s for s in client.get("/api/studies").json()}["S-1"]
+    assert s1["modalities"] == ""
+
+
+def test_scope_for_computes_visible_local_concepts(session, users, tmp_path):
+    path = tmp_path / "local_concepts.duckdb"
+    c_base = LOCAL_CONCEPT_BASE
+    c_multi = LOCAL_CONCEPT_BASE + 1
+    c_null_mod = LOCAL_CONCEPT_BASE + 2
+    c_other_study = LOCAL_CONCEPT_BASE + 3
+    c_shared = LOCAL_CONCEPT_BASE + 4
+    with duckdb.connect(str(path)) as con:
+        con.execute("CREATE SCHEMA catalog")
+        con.execute("CREATE TABLE catalog.studies (study_id VARCHAR)")
+        con.execute("INSERT INTO catalog.studies VALUES ('S-1'), ('S-2')")
+        con.execute(
+            "CREATE TABLE catalog.concept_coverage "
+            "(concept_id BIGINT, concept_name VARCHAR, study_id VARCHAR, modality VARCHAR)"
+        )
+        con.executemany(
+            "INSERT INTO catalog.concept_coverage VALUES (?, ?, ?, ?)",
+            [
+                (10, "Standard CRP", "S-1", "clinical"),
+                (c_base, "Base local", "S-1", "clinical"),
+                (c_multi, "Multi modality", "S-1", "clinical, luminex"),
+                (c_null_mod, "Observation local", "S-1", None),
+                (c_other_study, "Only S-2", "S-2", "clinical"),
+                (c_shared, "Shared local", "S-1", "clinical"),
+                (c_shared, "Shared local", "S-2", "clinical"),
+            ],
+        )
+
+    from imodar.engine import Warehouse
+
+    warehouse = Warehouse(path)
+    try:
+        assert access_service.scope_for(session, users.admin.id, warehouse).visible_local_concepts is None
+        assert access_service.scope_for(session, 999_999, warehouse).visible_local_concepts == frozenset()
+        assert access_service.scope_for(session, users.intern.id, warehouse).visible_local_concepts == frozenset()
+
+        access_service.set_grants(session, users.intern.id, ["S-1"], {"S-1", "S-2"})
+        scope = access_service.scope_for(session, users.intern.id, warehouse)
+        assert scope.visible_local_concepts == frozenset({c_base, c_multi, c_null_mod, c_shared})
+
+        # Hiding luminex hides the row whose comma-separated modality list includes luminex;
+        # hiding c_shared in S-1 removes it while only S-1 is granted.
+        session.add_all(
+            [
+                StudyFieldLevel(study_id="S-1", field_key="modality:luminex", level=3),
+                StudyFieldLevel(study_id="S-1", field_key=f"concept:{c_shared}", level=3),
+            ]
+        )
+        session.commit()
+        scope = access_service.scope_for(session, users.intern.id, warehouse)
+        assert scope.visible_local_concepts == frozenset({c_base, c_null_mod})
+
+        # Granting S-2 makes c_shared visible through S-2 and exposes c_other_study.
+        access_service.set_grants(session, users.intern.id, ["S-1", "S-2"], {"S-1", "S-2"})
+        scope = access_service.scope_for(session, users.intern.id, warehouse)
+        assert scope.visible_local_concepts == frozenset({c_base, c_null_mod, c_other_study, c_shared})
+    finally:
+        warehouse.con.close()
+        session.execute(delete(StudyGrant))
+        session.execute(delete(StudyFieldLevel))
+        session.commit()
+
+
+def test_concurrent_grant_replacements_keep_only_one_set(engine, session, users):
+    known = {"S-1", "S-2"}
+
+    def run_pair(fn, arg):
+        barrier = Barrier(2)
+        errors: list[BaseException] = []
+
+        def worker(study_ids):
+            try:
+                with Session(engine) as worker_db:
+                    barrier.wait()
+                    fn(worker_db, arg, study_ids, known)
+            except BaseException as exc:  # pragma: no cover - surfaced by assertion below
+                errors.append(exc)
+
+        threads = [Thread(target=worker, args=(["S-1"],)), Thread(target=worker, args=(["S-2"],))]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        assert not errors, errors
+
+    try:
+        for _ in range(10):
+            run_pair(access_service.set_grants, users.intern.id)
+            with Session(engine) as check_db:
+                personal = access_service.grants(check_db, [users.intern.id]).get(users.intern.id, [])
+            assert personal in (["S-1"], ["S-2"])
+
+        for _ in range(10):
+            run_pair(access_service.set_role_grants, Role.INTERN)
+            with Session(engine) as check_db:
+                by_role = access_service.role_grants(check_db)[Role.INTERN]
+            assert by_role in (["S-1"], ["S-2"])
+    finally:
+        with Session(engine) as cleanup_db:
+            cleanup_db.execute(delete(StudyGrant))
+            cleanup_db.execute(delete(RoleStudyGrant))
+            cleanup_db.commit()
+
+
+def test_remap_concept_levels_handles_chains_and_merges(session):
+    session.add_all(
+        [
+            StudyFieldLevel(study_id="S-1", field_key="concept:100", level=5),
+            StudyFieldLevel(study_id="S-1", field_key="concept:200", level=2),
+            StudyFieldLevel(study_id="S-2", field_key="concept:100", level=3),
+            StudyFieldLevel(study_id="S-2", field_key="concept:300", level=4),
+            StudyFieldLevel(study_id="S-1", field_key="column:omop.person.age_years", level=2),
+        ]
+    )
+    session.commit()
+    try:
+        # Chained move (100 -> 200 while 200 -> 2000000001) and merge (300 -> 200 in S-2 where 100 also moves to 200).
+        access_service.remap_concept_levels(session, {100: 200, 200: LOCAL_CONCEPT_BASE + 1, 300: 200})
+        session.commit()
+
+        rows = {(row.study_id, row.field_key): row.level for row in session.scalars(select(StudyFieldLevel))}
+        assert rows == {
+            ("S-1", "concept:200"): 5,
+            ("S-1", f"concept:{LOCAL_CONCEPT_BASE + 1}"): 2,
+            ("S-1", "column:omop.person.age_years"): 2,
+            ("S-2", "concept:200"): 4,
+        }
+    finally:
+        session.execute(delete(StudyFieldLevel))
+        session.commit()
 
 
 class RecordingPipeline:

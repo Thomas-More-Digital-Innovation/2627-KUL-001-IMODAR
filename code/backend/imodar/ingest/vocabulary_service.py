@@ -11,6 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .. import config
+from ..auth import access_service
 from ..db.models import ImportStatus, VocabularyLoad
 from ..db.session import get_engine
 from ..engine import open_read_only
@@ -82,13 +83,18 @@ def run_load(load_id: int, after_write: Callable[[], bool]) -> None:
             archive.unlink(missing_ok=True)
             load.stored_name = None
         summary = report.summary()
-        remap_imports(db, report.remapped)
+        # Commit migrated mappings and concept access rules alongside the load summary before after_write()
+        # reloads the new warehouse, so live queries never see renumbered concepts under stale rules.
+        remap_imports(db, report.remapped, commit=False)
+        access_service.remap_concept_levels(db, report.remapped)
+        load.summary = summary
+        db.commit()
         try:
             summary["terminology_indexed"] = after_write()
         except Exception:
             logger.exception("Reloading after vocabulary load %s failed", load_id)
             summary["terminology_indexed"] = False
-        _finish(db, load, ImportStatus.SUCCEEDED, summary=summary)
+        _finish(db, load, ImportStatus.SUCCEEDED, summary=dict(summary))
 
 
 def _finish(db: Session, load: VocabularyLoad, status: ImportStatus, **fields) -> None:

@@ -12,6 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .. import config
+from ..auth import access_service
 from ..db.models import ImportStatus, StudyImport, StudyImportFile
 from ..db.session import get_engine
 from ..engine import open_read_only
@@ -227,12 +228,13 @@ def delete_study(db: Session, study_id: str) -> None:
         removed = []
     if study_import is not None:
         db.delete(study_import)
-        db.commit()
-    remap_imports(db, dict.fromkeys(removed))
+    access_service.delete_study_access(db, study_id)
+    remap_imports(db, dict.fromkeys(removed), commit=False)
+    db.commit()
     storage.discard_study(study_id)
 
 
-def remap_imports(db: Session, moved: dict[int, int | None]) -> None:
+def remap_imports(db: Session, moved: dict[int, int | None], *, commit: bool = True) -> None:
     """Saved mappings refer to concept ids; follow concepts that moved and forget removed ones (``None``)."""
     if not moved:
         return
@@ -251,7 +253,8 @@ def remap_imports(db: Session, moved: dict[int, int | None]) -> None:
             created = (moved.get(cid, cid) for cid in summary["created_concepts"])
             summary["created_concepts"] = [cid for cid in created if cid is not None]
             study_import.summary = summary
-    db.commit()
+    if commit:
+        db.commit()
 
 
 def recover(db: Session) -> None:

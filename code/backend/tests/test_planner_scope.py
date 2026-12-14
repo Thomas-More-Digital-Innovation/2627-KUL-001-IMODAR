@@ -61,7 +61,7 @@ def bare_index() -> ConceptIndex:
     index.coverage = {10: [{"study_id": "A", "modality": "clinical"}, {"study_id": "A", "modality": "luminex"}]}
     index.coverage[10].append({"study_id": "B", "modality": None})
     index.obs_values = {10: [("A", "Yes", 2), ("B", "Secret", 5)]}
-    index.value_studies = {("omop.observation.value_as_string", "Secret", 10): {"B"}}
+    index.value_provenance = {("omop.observation.value_as_string", "Secret", 10): {("B", 10, None)}}
     return index
 
 

@@ -6,6 +6,7 @@ Pure pipeline module: the API layer loads grants and levels from Postgres and bu
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
@@ -14,6 +15,8 @@ from sqlglot import exp
 Schema = dict[str, dict[str, dict[str, str]]]
 
 MIN_LEVEL, MAX_LEVEL = 1, 6
+# Site-local concepts are created by study imports, so their names can describe an ungranted study.
+LOCAL_CONCEPT_BASE = 2_000_000_000
 STUDY_COLUMN = "study_id"
 MODALITY_COLUMN = "modality"
 # The column holding each row's concept; a hidden concept hides the row.
@@ -23,6 +26,22 @@ CONCEPT_COLUMNS = {
     ("omop", "condition_occurrence"): "condition_concept_id",
     ("catalog", "concept_coverage"): "concept_id",
 }
+# Vocabulary tables that can hold study-created (site-local) concepts.
+VOCAB_CONCEPT_COLUMNS: dict[tuple[str, str], tuple[str, ...]] = {
+    ("omop", "concept"): ("concept_id",),
+    ("omop", "concept_synonym"): ("concept_id",),
+    ("omop", "concept_ancestor"): ("ancestor_concept_id", "descendant_concept_id"),
+    ("omop", "concept_relationship"): ("concept_id_1", "concept_id_2"),
+}
+# Tables whose modality column aggregates multiple modalities as a comma-separated list.
+COMBINED_MODALITY_TABLES = frozenset({("catalog", "concept_coverage")})
+
+_SQL_QUOTE_LINE = re.compile(r"^\s*LINE ")
+_CARET_LINE = re.compile(r"^\s*\^[\s^]*$")
+_STUDY_IN_LIST = re.compile(
+    r'("study_id"\s+IN\s*\()((?:\'(?:[^\']|\'\')*\'|[^\')])+?)(\))',
+    re.IGNORECASE,
+)
 # Columns that identify a participant, sample or scan in the source files or in DICOM.
 IDENTIFIER_COLUMNS = frozenset(
     {"person_source_value", "specimen_source_value", "patient_source_value", "series_uid", "study_uid"}
@@ -80,6 +99,8 @@ class AccessScope:
 
     studies: tuple[StudyScope, ...] | None
     level: int = MAX_LEVEL
+    # Site-local concepts recorded in a visible row of a granted study; None means no restriction.
+    visible_local_concepts: frozenset[int] | None = None
 
     @classmethod
     def unrestricted(cls) -> AccessScope:
@@ -113,7 +134,7 @@ class AccessScope:
         return not (
             (column is not None and column in study.hidden_columns)
             or (concept is not None and concept in study.hidden_concepts)
-            or (modality is not None and modality in study.hidden_modalities)
+            or (modality is not None and any(part.strip() in study.hidden_modalities for part in modality.split(",")))
         )
 
 
@@ -195,10 +216,21 @@ def _in(column: exp.Expression, values: Iterable[str | int]) -> exp.Expression:
     return exp.In(this=column.copy(), expressions=literals) if literals else exp.false()
 
 
+def _modality_hidden_expr(schema: str, table: str, hidden_modalities: Iterable[str]) -> exp.Expression:
+    col = exp.column(MODALITY_COLUMN, quoted=True)
+    values = sorted(hidden_modalities)
+    if (schema.lower(), table.lower()) in COMBINED_MODALITY_TABLES:
+        split = exp.func("string_split", col, exp.convert(","))
+        item = exp.to_identifier("m")
+        trimmed = exp.func("list_transform", split, exp.Lambda(this=exp.func("trim", item.copy()), expressions=[item]))
+        return exp.func("list_has_any", trimmed, exp.Array(expressions=[exp.convert(v) for v in values]))
+    return _in(col, values)
+
+
 def _row_filter(scope: AccessScope, schema: str, table: str, cols: Mapping[str, str]) -> exp.Expression:
     study_id = exp.column(STUDY_COLUMN, quoted=True)
     condition = _in(study_id, sorted(scope.study_ids or ()))
-    concept_column = CONCEPT_COLUMNS.get((schema, table))
+    concept_column = CONCEPT_COLUMNS.get((schema.lower(), table.lower()))
     if concept_column not in cols:
         concept_column = None
     has_modality = MODALITY_COLUMN in cols
@@ -207,11 +239,32 @@ def _row_filter(scope: AccessScope, schema: str, table: str, cols: Mapping[str, 
         if concept_column and study.hidden_concepts:
             hidden.append(_in(exp.column(concept_column, quoted=True), sorted(study.hidden_concepts)))
         if has_modality and study.hidden_modalities:
-            hidden.append(_in(exp.column(MODALITY_COLUMN, quoted=True), sorted(study.hidden_modalities)))
+            hidden.append(_modality_hidden_expr(schema, table, study.hidden_modalities))
         if hidden:
             match = exp.and_(study_id.eq(exp.convert(study.study_id)), exp.or_(*hidden))
             # COALESCE: a NULL concept or modality must not turn the whole filter NULL and drop the row.
             condition = exp.and_(condition, exp.not_(exp.func("coalesce", match, exp.false())))
+    return condition
+
+
+def _vocab_filter(scope: AccessScope, cols: Mapping[str, str], concept_cols: tuple[str, ...]) -> exp.Expression | None:
+    if scope.visible_local_concepts is None:
+        return None
+    col_lookup = {c.lower(): c for c in cols}
+    visible = sorted(cid for cid in scope.visible_local_concepts if cid >= LOCAL_CONCEPT_BASE)
+    predicates: list[exp.Expression] = []
+    for name in concept_cols:
+        actual = col_lookup.get(name.lower())
+        if actual is None:
+            continue
+        col = exp.column(actual, quoted=True)
+        below_local = exp.LT(this=col, expression=exp.convert(LOCAL_CONCEPT_BASE))
+        predicates.append(exp.or_(below_local, _in(col, visible)) if visible else below_local)
+    if not predicates:
+        return None
+    condition = predicates[0]
+    for pred in predicates[1:]:
+        condition = exp.and_(condition, pred)
     return condition
 
 
@@ -229,28 +282,60 @@ def _projection(scope: AccessScope, schema: str, table: str, cols: Mapping[str, 
     return out
 
 
-def _scoped_table(scope: AccessScope, schema: Schema, table: exp.Table, db: str) -> exp.Subquery:
-    name = table.name
-    visible = scoped_schema(schema, scope)[db][name]
-    select = (
-        exp.select(*_projection(scope, db, name, visible))
-        .from_(exp.table_(name, db=db, quoted=True))
-        .where(_row_filter(scope, db, name, schema[db][name]))
-    )
+def _scoped_table(
+    scope: AccessScope,
+    schema: Schema,
+    visible_schema: Schema,
+    table: exp.Table,
+    canonical_db: str,
+    canonical_name: str,
+) -> exp.Subquery:
+    all_cols = schema[canonical_db][canonical_name]
+    has_study = STUDY_COLUMN in all_cols
+    vocab_cols = VOCAB_CONCEPT_COLUMNS.get((canonical_db.lower(), canonical_name.lower()))
+
+    if has_study:
+        visible = visible_schema[canonical_db][canonical_name]
+        projections = _projection(scope, canonical_db, canonical_name, visible)
+    else:
+        projections = [exp.column(c, quoted=True) for c in all_cols]
+
+    conditions: list[exp.Expression] = []
+    if has_study:
+        conditions.append(_row_filter(scope, canonical_db, canonical_name, all_cols))
+    if vocab_cols:
+        vocab_cond = _vocab_filter(scope, all_cols, vocab_cols)
+        if vocab_cond is not None:
+            conditions.append(vocab_cond)
+
+    select = exp.select(*projections).from_(exp.table_(canonical_name, db=canonical_db, quoted=True))
+    if conditions:
+        where = conditions[0]
+        for cond in conditions[1:]:
+            where = exp.and_(where, cond)
+        select = select.where(where)
+
     alias = table.args.get("alias")
-    alias = alias.copy() if alias else exp.TableAlias(this=exp.to_identifier(name))
-    return exp.Subquery(this=select, alias=alias)
+    alias = alias.copy() if alias else exp.TableAlias(this=exp.to_identifier(canonical_name, quoted=True))
+    pivots = [p.copy() for p in table.args.get("pivots") or ()]
+    sample = table.args.get("sample")
+    return exp.Subquery(
+        this=select,
+        alias=alias,
+        pivots=pivots or None,
+        sample=sample.copy() if sample is not None else None,
+    )
 
 
 def apply_scope(tree: exp.Query, schema: Schema, scope: AccessScope | None) -> exp.Query:
-    """Replace every study table by a subquery holding only the rows and columns the scope allows.
+    """Replace every study table (and local-concept vocabulary tables when restricted) by a filtered subquery.
 
-    Vocabulary tables (without study_id) and CTE references are left alone. Values enter the SQL as
-    sqlglot literals, never as text.
+    CTE references are left alone. Values enter the SQL as sqlglot literals, never as text.
     """
     if scope is None or scope.studies is None:
         return tree
     tree = tree.copy()
+    visible_schema = scoped_schema(schema, scope)
     cte_names = {c.alias_or_name.lower() for c in tree.find_all(exp.CTE)}
     by_name: dict[str, list[str]] = {}
     for s, ts in schema.items():
@@ -259,7 +344,8 @@ def apply_scope(tree: exp.Query, schema: Schema, scope: AccessScope | None) -> e
     lookup = {(s.lower(), t.lower()): (s, t) for s, ts in schema.items() for t in ts}
 
     replaced: set[tuple[str, str]] = set()
-    for table in list(tree.find_all(exp.Table)):
+    # Walk bottom-up so nested tables (e.g. inside a PIVOT clause) are scoped before their parent table.
+    for table in reversed(list(tree.find_all(exp.Table))):
         if not isinstance(table.this, exp.Identifier):
             continue
         db = (table.db or "").lower()
@@ -269,11 +355,18 @@ def apply_scope(tree: exp.Query, schema: Schema, scope: AccessScope | None) -> e
                 continue
             db = by_name[name][0].lower()
         key = lookup.get((db, name))
-        if key is None or STUDY_COLUMN not in schema[key[0]][key[1]]:
+        if key is None:
+            continue
+        canonical_db, canonical_name = key
+        all_cols = schema[canonical_db][canonical_name]
+        has_study = STUDY_COLUMN in all_cols
+        vocab_cols = VOCAB_CONCEPT_COLUMNS.get((canonical_db.lower(), canonical_name.lower()))
+        has_vocab_filter = bool(vocab_cols) and scope.visible_local_concepts is not None
+        if not has_study and not has_vocab_filter:
             continue
         if not table.args.get("alias"):
             replaced.add((db, name))
-        table.replace(_scoped_table(scope, schema, table, key[0]))
+        table.replace(_scoped_table(scope, schema, visible_schema, table, canonical_db, canonical_name))
 
     # "omop.person.age_years" no longer resolves once omop.person is a subquery aliased "person".
     for column in tree.find_all(exp.Column):
@@ -281,3 +374,63 @@ def apply_scope(tree: exp.Query, schema: Schema, scope: AccessScope | None) -> e
             column.set("db", None)
             column.set("catalog", None)
     return tree
+
+
+def redact(text: str, scope: AccessScope | None) -> str:
+    """Scrub policy values and rewritten SQL quotes from text leaving the server.
+
+    Guarantees for a restricted scope (returns ``text`` unchanged when ``scope`` is None or unrestricted):
+    - DuckDB error lines quoting rewritten SQL (lines starting with ``LINE `` and any immediately following
+      caret indicator line) are dropped.
+    - Hidden modality names across granted studies are replaced with ``[hidden]`` as whole words
+      (case-insensitive).
+    - Hidden concept ids across granted studies are replaced with ``[hidden]`` as whole-number tokens.
+    - The IN-list contents inserted after ``"study_id" IN (`` are replaced with ``[hidden]``.
+
+    Defence-in-depth scrub for errors and logs; never a substitute for returning ``GuardReport.model_sql``
+    instead of scoped SQL or for enforcing ``apply_scope``.
+    """
+    if scope is None or not scope.restricted:
+        return text
+
+    lines = text.splitlines()
+    kept: list[str] = []
+    dropped = False
+    after_quote = False
+    for line in lines:
+        if _SQL_QUOTE_LINE.match(line):
+            dropped = True
+            after_quote = True
+            continue
+        if after_quote:
+            after_quote = False
+            if _CARET_LINE.match(line):
+                continue
+        kept.append(line)
+    if dropped:
+        while kept and not kept[-1].strip():
+            kept.pop()
+        text = "\n".join(kept)
+
+    hidden_modalities = sorted(
+        {m for study in scope.studies or () for m in study.hidden_modalities if m},
+        key=len,
+        reverse=True,
+    )
+    if hidden_modalities:
+        mod_pat = re.compile(
+            r"(?<!\w)(?:" + "|".join(re.escape(m) for m in hidden_modalities) + r")(?!\w)",
+            re.IGNORECASE,
+        )
+        text = mod_pat.sub("[hidden]", text)
+
+    hidden_concepts = sorted(
+        {str(cid) for study in scope.studies or () for cid in study.hidden_concepts},
+        key=len,
+        reverse=True,
+    )
+    if hidden_concepts:
+        concept_pat = re.compile(r"(?<!\d\.)\b(?:" + "|".join(re.escape(c) for c in hidden_concepts) + r")\b(?!\.\d)")
+        text = concept_pat.sub("[hidden]", text)
+
+    return _STUDY_IN_LIST.sub(r"\1[hidden]\3", text)

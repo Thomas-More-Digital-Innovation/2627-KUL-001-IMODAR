@@ -7,6 +7,7 @@
     disabled = false,
     locked = new Set<string>(),
     lockedNote = '',
+    overlapNote = '',
     allLocked = false,
     searchLabel = 'Search studies',
   }: {
@@ -16,6 +17,8 @@
     /** Shown checked and disabled, e.g. studies a user already gets through their role. */
     locked?: Set<string>;
     lockedNote?: string;
+    /** Muted note appended when a locked study is also present in `granted`. */
+    overlapNote?: string;
     allLocked?: boolean;
     searchLabel?: string;
   } = $props();
@@ -30,7 +33,12 @@
 
   // Not bind:group: it rebuilds the array from rendered checkboxes, dropping studies hidden by the search.
   function toggle(id: string, checked: boolean) {
-    granted = checked ? [...granted, id] : granted.filter((item) => item !== id);
+    if (allLocked || locked.has(id)) return;
+    granted = checked
+      ? granted.includes(id)
+        ? granted
+        : [...granted, id]
+      : granted.filter((item) => item !== id);
   }
 </script>
 
@@ -44,6 +52,8 @@
 <div class="grid max-h-[50vh] min-h-0 content-start gap-2 overflow-y-auto pr-1">
   {#each visible as study (study.study_id)}
     {@const isLocked = allLocked || locked.has(study.study_id)}
+    {@const isOverlap =
+      !allLocked && locked.has(study.study_id) && granted.includes(study.study_id)}
     <label
       class={[
         'flex min-h-[74px] items-center gap-4 rounded-xl border border-[#e1e9ea] p-4',
@@ -64,6 +74,14 @@
         {study.study_name}
         {#if isLocked && !allLocked && lockedNote}
           <small class="ml-2 text-[12px] font-normal text-muted">{lockedNote}</small>
+        {/if}
+        {#if isOverlap && overlapNote}
+          {#if lockedNote}
+            <span class="ml-1.5 text-[12px] text-muted" aria-hidden="true">·</span>
+          {/if}
+          <small class={[lockedNote ? 'ml-1.5' : 'ml-2', 'text-[12px] font-normal text-muted']}>
+            {overlapNote}
+          </small>
         {/if}
         <small class="mt-1 block text-[12px] text-muted">
           {study.study_id} · {study.n_participants} participants · {study.modalities}

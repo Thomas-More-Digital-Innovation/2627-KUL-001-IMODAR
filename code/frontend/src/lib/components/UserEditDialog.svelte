@@ -20,6 +20,7 @@
   let level = $derived(user.access_level);
   let busy = $state(false);
   let error = $state('');
+  const isAdmin = $derived(role === 'admin');
   const roleLevel = $derived(levels.find((entry) => entry.role === role)?.level);
 
   // Reopening discards edits that were cancelled before.
@@ -35,7 +36,7 @@
     busy = true;
     error = '';
     try {
-      await access.updateUser(user.id, { role, status, access_level: level });
+      await access.updateUser(user.id, { role, status, access_level: isAdmin ? null : level });
       await invalidateAll();
       open = false;
     } catch (failure) {
@@ -68,9 +69,14 @@
     hint="Sets which field sensitivity levels this person sees. Administrators see everything."
   >
     <LevelSelect
-      bind:value={level}
-      unset={`Follow role${roleLevel ? ` (level ${roleLevel})` : ''}`}
-      disabled={busy || role === 'admin'}
+      bind:value={
+        () => (isAdmin ? null : level),
+        (next) => {
+          level = next;
+        }
+      }
+      unset={isAdmin ? 'Full access' : `Follow role${roleLevel ? ` (level ${roleLevel})` : ''}`}
+      disabled={busy || isAdmin}
     />
   </Field>
   {#if error}<Notice role="alert">{error}</Notice>{/if}

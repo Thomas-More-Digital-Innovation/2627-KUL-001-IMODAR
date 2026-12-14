@@ -1,14 +1,18 @@
 import pytest
+from sqlglot import parse_one
 
 from imodar.access import (
+    LOCAL_CONCEPT_BASE,
     AccessScope,
     StudyScope,
+    apply_scope,
     build_scope,
     column_key,
     concept_key,
     default_level,
     is_visible,
     modality_key,
+    redact,
     scoped_schema,
 )
 
@@ -179,3 +183,97 @@ def test_scoped_schema_zero_granted_studies_follows_default_levels():
     assert "age_years" in person_cols
     assert "study_id" in person_cols
     assert visible["omop"]["concept"] == SAMPLE_SCHEMA["omop"]["concept"]
+
+
+def test_allows_rejects_combined_modality_when_any_member_is_hidden():
+    scope = AccessScope(
+        studies=(StudyScope("A", hidden_modalities=frozenset({"luminex"})),),
+        level=1,
+    )
+    assert not scope.allows("A", modality="clinical, luminex")
+    assert not scope.allows("A", modality="luminex, proteomics")
+    assert scope.allows("A", modality="clinical, proteomics")
+    assert scope.allows("A", modality=None)
+
+
+@pytest.mark.parametrize("scope", [None, AccessScope.unrestricted()])
+def test_redact_leaves_text_unchanged_when_unrestricted(scope):
+    text = (
+        "Conversion Error: concept 20 and luminex failed\n\n"
+        "LINE 4: WHERE \"study_id\" IN ('A', 'B') AND modality = 'luminex'\n"
+        "                                                      ^^^^^^^^^\n"
+    )
+    assert redact(text, scope) == text
+
+
+def test_redact_replaces_hidden_concepts_as_whole_number_tokens():
+    scope = AccessScope(
+        studies=(
+            StudyScope("A", hidden_concepts=frozenset({20, 2_000_000_002})),
+            StudyScope("B", hidden_concepts=frozenset({42})),
+        ),
+        level=1,
+    )
+    text = "ids: 20, (42), concept:2000000002, end 20. keep: 200 120 2025 20.5 1.20 col_20"
+    assert redact(text, scope) == (
+        "ids: [hidden], ([hidden]), concept:[hidden], end [hidden]. keep: 200 120 2025 20.5 1.20 col_20"
+    )
+
+
+def test_redact_replaces_hidden_modalities_case_insensitively_as_whole_words():
+    scope = AccessScope(
+        studies=(StudyScope("A", hidden_modalities=frozenset({"luminex", "mass spec", "lc-ms"})),),
+        level=1,
+    )
+    text = "Modality Luminex, LUMINEX, 'luminex', mass spec, LC-MS; keep: superluminex luminex2"
+    assert redact(text, scope) == (
+        "Modality [hidden], [hidden], '[hidden]', [hidden], [hidden]; keep: superluminex luminex2"
+    )
+
+
+def test_redact_replaces_study_in_list_contents_single_and_multiline():
+    scope = AccessScope(studies=(StudyScope("A"), StudyScope("B")), level=1)
+    single = """WHERE "study_id" IN ('A', 'B') AND x IN (1, 2)"""
+    assert redact(single, scope) == """WHERE "study_id" IN ([hidden]) AND x IN (1, 2)"""
+
+    multiline = "WHERE \"study_id\" IN (\n  'O''Brien',\n  'S(1)'\n) AND y = 3"
+    assert redact(multiline, scope) == 'WHERE "study_id" IN ([hidden]) AND y = 3'
+
+
+def test_redact_drops_duckdb_sql_quote_and_caret_lines():
+    scope = AccessScope(
+        studies=(StudyScope("A", hidden_concepts=frozenset({20}), hidden_modalities=frozenset({"luminex"})),),
+        level=1,
+    )
+    err = (
+        "Conversion Error: Could not convert string 'bad' to INT32\n"
+        "\n"
+        "LINE 4:   WHERE \"study_id\" IN ('A', 'B') AND modality = 'luminex' AND x = 20\n"
+        "                                                                       ^^^^^\n"
+    )
+    assert redact(err, scope) == "Conversion Error: Could not convert string 'bad' to INT32"
+
+    multi_err = (
+        "Binder Error: column not found\n"
+        'LINE 1: SELECT "study_id" FROM t WHERE "study_id" IN (\'A\')\n'
+        "               ^\n"
+        "LINE 2: AND modality = 'luminex'\n"
+        "                       ^^^^^^^^^\n"
+        "Detail: concept 20 in luminex"
+    )
+    assert redact(multi_err, scope) == "Binder Error: column not found\nDetail: concept [hidden] in [hidden]"
+
+
+def test_apply_scope_vocab_empty_visible_uses_lt_local_base():
+    scope = AccessScope(studies=(StudyScope("A"),), level=1, visible_local_concepts=frozenset())
+    tree = parse_one("SELECT * FROM omop.concept", read="duckdb")
+    sql = apply_scope(tree, SAMPLE_SCHEMA, scope).sql(dialect="duckdb")
+    assert f'"concept_id" < {LOCAL_CONCEPT_BASE}' in sql
+    assert " IN (" not in sql
+
+
+def test_apply_scope_vocab_none_visible_leaves_vocab_unwrapped():
+    scope = AccessScope(studies=(StudyScope("A"),), level=1, visible_local_concepts=None)
+    tree = parse_one("SELECT * FROM omop.concept", read="duckdb")
+    sql = apply_scope(tree, SAMPLE_SCHEMA, scope).sql(dialect="duckdb")
+    assert sql == "SELECT * FROM omop.concept"

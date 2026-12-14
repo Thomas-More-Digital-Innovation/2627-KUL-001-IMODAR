@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 from sqlglot import exp
 
 from ..access import (
+    LOCAL_CONCEPT_BASE,
     MAX_LEVEL,
     MODALITY_COLUMN,
     STUDY_COLUMN,
@@ -66,6 +67,8 @@ def role_levels(db: Session) -> dict[Role, int]:
 
 
 def effective_level(user: User, levels: Mapping[Role, int]) -> int:
+    if user.role is Role.ADMIN:
+        return MAX_LEVEL
     return user.access_level if user.access_level is not None else levels[user.role]
 
 
@@ -87,11 +90,34 @@ def role_grants(db: Session) -> dict[Role, list[str]]:
     return out
 
 
-def scope_for(db: Session, user_id: int, schema: dict) -> AccessScope:
+def _split_modalities(raw: object) -> list[str]:
+    if not isinstance(raw, str):
+        return []
+    return [part for item in raw.split(",") if (part := item.strip())]
+
+
+def _visible_local_concepts(warehouse: Warehouse, scope: AccessScope, studies: list[str]) -> frozenset[int]:
+    if not studies or "concept_coverage" not in warehouse.schema.get("catalog", {}):
+        return frozenset()
+    frame = warehouse.query_df(
+        "SELECT concept_id, study_id, modality FROM catalog.concept_coverage WHERE concept_id >= ? AND study_id IN ?",
+        [LOCAL_CONCEPT_BASE, studies],
+    )
+    visible: set[int] = set()
+    for row in frame.itertuples():
+        concept_id, study_id = int(row.concept_id), str(row.study_id)
+        if scope.allows(study_id, concept=concept_id) and all(
+            scope.allows(study_id, modality=m) for m in _split_modalities(row.modality)
+        ):
+            visible.add(concept_id)
+    return frozenset(visible)
+
+
+def scope_for(db: Session, user_id: int, warehouse: Warehouse) -> AccessScope:
     """Everything one user may read; administrators are unrestricted, unknown users see nothing."""
     user = db.get(User, user_id)
     if user is None:
-        return AccessScope(studies=())
+        return AccessScope(studies=(), visible_local_concepts=frozenset())
     if user.role is Role.ADMIN:
         return AccessScope.unrestricted()
     personal = grants(db, [user_id]).get(user_id, [])
@@ -105,17 +131,14 @@ def scope_for(db: Session, user_id: int, schema: dict) -> AccessScope:
         if studies
         else {}
     )
-    return build_scope(
-        schema,
+    scope = build_scope(
+        warehouse.schema,
         admin=False,
         effective_level=effective_level(user, role_levels(db)),
         study_ids=studies,
         levels=levels,
     )
-
-
-def _keeps_full_access(role: Role, status: UserStatus, access_level: int | None) -> bool:
-    return role is Role.ADMIN and status is UserStatus.ACTIVE and access_level in (None, MAX_LEVEL)
+    return replace(scope, visible_local_concepts=_visible_local_concepts(warehouse, scope, studies))
 
 
 def update_user(db: Session, user_id: int, role: Role, status: UserStatus, access_level: int | None) -> User:
@@ -126,20 +149,21 @@ def update_user(db: Session, user_id: int, role: Role, status: UserStatus, acces
         for admin in db.scalars(
             select(User).where(User.role == Role.ADMIN, User.status == UserStatus.ACTIVE).with_for_update()
         )
-        if _keeps_full_access(admin.role, admin.status, admin.access_level)
     }
     user = db.get(User, user_id)
     if user is None:
         raise NotFound("User not found.")
-    if admins == {user_id} and not _keeps_full_access(role, status, access_level):
-        raise Conflict("The last active administrator must keep full access.")
-    user.role, user.status, user.access_level = role, status, access_level
+    if admins == {user_id} and not (role is Role.ADMIN and status is UserStatus.ACTIVE):
+        raise Conflict("The last active administrator cannot be demoted or suspended.")
+    user.role = role
+    user.status = status
+    user.access_level = None if role is Role.ADMIN else access_level
     db.commit()
     return user
 
 
 def set_grants(db: Session, user_id: int, study_ids: Iterable[str], known: set[str]) -> User:
-    user = db.get(User, user_id)
+    user = db.scalar(select(User).where(User.id == user_id).with_for_update())
     if user is None:
         raise NotFound("User not found.")
     wanted = set(study_ids)
@@ -157,6 +181,8 @@ def set_role_grants(db: Session, role: Role, study_ids: Iterable[str], known: se
     wanted = set(study_ids)
     if unknown := sorted(wanted - known):
         raise NotFound(f"Unknown studies: {', '.join(unknown)}.")
+    # Transaction-scoped lock serialises delete+insert even if role_levels has no row yet.
+    db.execute(select(func.pg_advisory_xact_lock(func.hashtext("role_study_grants"), func.hashtext(role.value))))
     db.execute(delete(RoleStudyGrant).where(RoleStudyGrant.role == role))
     ordered = sorted(wanted)
     db.add_all(RoleStudyGrant(role=role, study_id=study_id) for study_id in ordered)
@@ -234,3 +260,37 @@ def set_field_settings(db: Session, study_id: str, changes: list[FieldChange], k
         if change.level is not None:
             db.add(StudyFieldLevel(study_id=study_id, field_key=change.key, level=change.level))
     db.commit()
+
+
+def delete_study_access(db: Session, study_id: str) -> None:
+    """Stage removal of all grants and field sensitivity rows for ``study_id``; caller commits."""
+    db.execute(delete(StudyGrant).where(StudyGrant.study_id == study_id))
+    db.execute(delete(RoleStudyGrant).where(RoleStudyGrant.study_id == study_id))
+    db.execute(delete(StudyFieldLevel).where(StudyFieldLevel.study_id == study_id))
+
+
+def remap_concept_levels(db: Session, moved: Mapping[int, int]) -> None:
+    """Follow renumbered or merged concepts in ``study_field_levels``; caller commits.
+
+    When two rules merge onto the same ``(study_id, concept:<new>)``, keep the stricter (higher) level.
+    """
+    key_map = {concept_key(old): concept_key(new) for old, new in moved.items() if old != new}
+    if not key_map:
+        return
+    affected_keys = set(key_map) | set(key_map.values())
+    rows = list(
+        db.scalars(select(StudyFieldLevel).where(StudyFieldLevel.field_key.in_(affected_keys)).with_for_update())
+    )
+    if not rows:
+        return
+    merged: dict[tuple[str, str], int] = {}
+    for row in rows:
+        target_key = key_map.get(row.field_key, row.field_key)
+        pair = (row.study_id, target_key)
+        merged[pair] = max(merged.get(pair, 0), row.level)
+    db.execute(delete(StudyFieldLevel).where(StudyFieldLevel.id.in_([row.id for row in rows])))
+    db.flush()
+    db.add_all(
+        StudyFieldLevel(study_id=study_id, field_key=field_key, level=level)
+        for (study_id, field_key), level in sorted(merged.items())
+    )

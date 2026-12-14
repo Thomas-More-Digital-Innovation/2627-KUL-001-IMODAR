@@ -86,6 +86,7 @@ def _graphs(result: PipelineResult) -> GraphReport | None:
 def to_response(result: PipelineResult) -> AnalysisResponse:
     """Expose a pipeline result together with everything needed to audit it."""
     checks = result.guard_report.checks if result.guard_report else []
+    sql = result.guard_report.model_sql if result.guard_report and result.guard_report.model_sql else result.sql
     return AnalysisResponse(
         question=result.question,
         status=result.status,
@@ -96,7 +97,7 @@ def to_response(result: PipelineResult) -> AnalysisResponse:
         audit=AuditTrail(
             reasoning=result.plan_reasoning,
             data_sources=result.data_sources,
-            sql=result.sql,
+            sql=sql,
             entities=_entities(result),
             checks=[GuardCheck(name=name, passed=passed, detail=detail) for name, passed, detail in checks],
             attempts=len(result.attempts),

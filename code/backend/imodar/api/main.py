@@ -78,7 +78,7 @@ def get_scope(
     warehouse: Annotated[Warehouse, Depends(get_warehouse)],
 ) -> AccessScope:
     """The studies and fields the signed-in user may read, loaded fresh for every request."""
-    scope = access_service.scope_for(db, principal.user_id, warehouse.schema)
+    scope = access_service.scope_for(db, principal.user_id, warehouse)
     # Returns the connection to the pool; an analysis can run for minutes.
     db.rollback()
     return scope
@@ -93,6 +93,12 @@ def health() -> HealthResponse:
     return HealthResponse(status="ok")
 
 
+def _visible_modalities(scope: AccessScope, study_id: str, raw: str) -> str:
+    if not scope.allows(study_id, column="catalog.studies.modalities"):
+        return ""
+    return ", ".join(m for part in raw.split(",") if (m := part.strip()) and scope.allows(study_id, modality=m))
+
+
 @app.get(
     "/api/studies", dependencies=[Depends(require_user)], responses={503: {"description": "Warehouse unavailable"}}
 )
@@ -103,10 +109,24 @@ def list_studies(warehouse: Annotated[Warehouse, Depends(get_warehouse)], scope:
         "coalesce(CAST(modalities AS VARCHAR), '') AS modalities "
         "FROM catalog.studies WHERE has_data ORDER BY study_id"
     )
-    granted = scope.study_ids
-    return [
-        Study.model_validate(row) for row in frame.to_dict("records") if granted is None or row["study_id"] in granted
-    ]
+    visible: list[Study] = []
+    for row in frame.to_dict("records"):
+        study_id = row["study_id"]
+        if not scope.allows(study_id):
+            continue
+        visible.append(
+            Study(
+                study_id=study_id,
+                study_name=row["study_name"]
+                if scope.allows(study_id, column="catalog.studies.study_name")
+                else study_id,
+                n_participants=row["n_participants"]
+                if scope.allows(study_id, column="catalog.studies.n_participants")
+                else 0,
+                modalities=_visible_modalities(scope, study_id, row["modalities"]),
+            )
+        )
+    return visible
 
 
 @app.post(

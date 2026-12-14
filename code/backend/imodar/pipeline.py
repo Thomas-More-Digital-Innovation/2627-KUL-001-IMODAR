@@ -6,6 +6,7 @@ import time
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
+from . import access
 from .access import AccessScope
 from .concepts import ConceptIndex, Resolution
 from .conversation import Turn
@@ -81,16 +82,23 @@ class Pipeline:
                 attempts=plan.attempts,
             )
 
+        model_sql = plan.guard_report.model_sql if plan.guard_report and plan.guard_report.model_sql else plan.sql
+
         if plan.status == "failed" or plan.exec_result is None or plan.exec_result.error is not None:
             total_elapsed = (time.perf_counter() - t0) * 1000
-            err_msg = plan.clarification_message or (plan.exec_result.error if plan.exec_result else "Planning failed")
+            if plan.clarification_message:
+                err_msg = plan.clarification_message
+            elif plan.exec_result and plan.exec_result.error:
+                err_msg = access.redact(plan.exec_result.error, scope)
+            else:
+                err_msg = "Planning failed"
             return PipelineResult(
                 question=question,
                 status="error",
                 resolutions=plan.resolutions,
                 plan_reasoning=plan.reasoning_steps,
                 data_sources=plan.data_sources,
-                sql=plan.sql,
+                sql=model_sql,
                 guard_report=plan.guard_report,
                 exec_result=plan.exec_result,
                 synthesis=f"Error executing query: {err_msg}",
@@ -104,7 +112,7 @@ class Pipeline:
         if synthesize_prose and plan.exec_result.df is not None:
             synthesis_text = self.synthesizer.synthesize(
                 question=question,
-                sql=plan.sql,
+                sql=model_sql,
                 df=plan.exec_result.df,
                 total_rows=plan.exec_result.row_count,
                 think=think,
@@ -113,7 +121,7 @@ class Pipeline:
 
         graph_result = None
         if graphs and plan.exec_result.df is not None:
-            graph_result = create_graphs(self.llm, question, plan.exec_result.df, plan.sql)
+            graph_result = create_graphs(self.llm, question, plan.exec_result.df, model_sql)
 
         total_elapsed = (time.perf_counter() - t0) * 1000
 
@@ -123,7 +131,7 @@ class Pipeline:
             resolutions=plan.resolutions,
             plan_reasoning=plan.reasoning_steps,
             data_sources=plan.data_sources,
-            sql=plan.sql,
+            sql=model_sql,
             guard_report=plan.guard_report,
             exec_result=plan.exec_result,
             synthesis=synthesis_text,

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { changedSettings, groupFields, sameIds, splitUserStudies, visibleTo } from './access';
+import { changedSettings, groupFields, sameIds, userStudyGrants, visibleTo } from './access';
 import type { RoleLevel, StudyField } from './api/access';
 
 const levels: RoleLevel[] = [
@@ -46,26 +46,30 @@ describe('changedSettings', () => {
   });
 });
 
-describe('splitUserStudies', () => {
-  it('splits role-granted studies from extra personal grants and drops overlap from personal', () => {
+describe('userStudyGrants', () => {
+  it('keeps overlapping studies in both role and personal grants', () => {
     expect(
-      splitUserStudies({
+      userStudyGrants({
         role_study_ids: ['IMO-901'],
         study_ids: ['IMO-901', 'IMO-902'],
       }),
     ).toEqual({
-      viaRole: ['IMO-901'],
-      personal: ['IMO-902'],
+      viaRole: new Set(['IMO-901']),
+      personal: ['IMO-901', 'IMO-902'],
     });
   });
 
-  it('handles users with only personal or no grants', () => {
-    expect(splitUserStudies({ role_study_ids: [], study_ids: ['IMO-902'] })).toEqual({
-      viaRole: [],
+  it('deduplicates ids and handles users with only personal, only role, or no grants', () => {
+    expect(userStudyGrants({ role_study_ids: [], study_ids: ['IMO-902', 'IMO-902'] })).toEqual({
+      viaRole: new Set(),
       personal: ['IMO-902'],
     });
-    expect(splitUserStudies({ role_study_ids: [], study_ids: [] })).toEqual({
-      viaRole: [],
+    expect(userStudyGrants({ role_study_ids: ['IMO-901'], study_ids: [] })).toEqual({
+      viaRole: new Set(['IMO-901']),
+      personal: [],
+    });
+    expect(userStudyGrants({ role_study_ids: [], study_ids: [] })).toEqual({
+      viaRole: new Set(),
       personal: [],
     });
   });

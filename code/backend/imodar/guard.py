@@ -13,7 +13,7 @@ from sqlglot import exp
 from sqlglot.errors import OptimizeError, ParseError
 from sqlglot.optimizer.qualify import qualify
 
-from .access import AccessScope, Schema, apply_scope, scoped_schema
+from .access import LOCAL_CONCEPT_BASE, AccessScope, Schema, apply_scope, scoped_schema
 
 DIALECT = "duckdb"
 
@@ -65,7 +65,8 @@ _FORBIDDEN_FUNC = re.compile(
 @dataclass
 class GuardReport:
     ok: bool
-    sql: str  # normalised SQL that will be executed
+    sql: str  # normalised SQL that will be executed; with a scope it embeds policy values, so keep it server-side
+    model_sql: str = ""  # the validated SQL as the model wrote it, before scoping: safe to show and to send to models
     errors: list[str] = field(default_factory=list)
     checks: list[tuple[str, bool, str]] = field(default_factory=list)  # (check, passed, detail)
     tables: list[str] = field(default_factory=list)
@@ -105,18 +106,19 @@ def _concept_literals(tree: exp.Expression) -> set[int]:
     for lit in tree.find_all(exp.Literal):
         if not lit.is_string and re.fullmatch(r"\d+", lit.this or ""):
             value = int(lit.this)
-            if value >= 2_000_000_000 or value in (8507, 8532):
+            if value >= LOCAL_CONCEPT_BASE or value in (8507, 8532):
                 found.add(value)
     return found
 
 
 def _hidden_columns(tree: exp.Expression, schema: Schema, visible: Schema, tables: list[str]) -> list[str]:
     """Referenced columns that exist in a used table but are hidden from this user."""
-    hidden: set[str] = set()
+    hidden: dict[str, str] = {}
     for name in tables:
         s, t = name.split(".", 1)
-        hidden |= set(schema.get(s, {}).get(t, {})) - set(visible.get(s, {}).get(t, {}))
-    return sorted({c.name for c in tree.find_all(exp.Column) if c.name in hidden})
+        for col in set(schema.get(s, {}).get(t, {})) - set(visible.get(s, {}).get(t, {})):
+            hidden[col.lower()] = col
+    return sorted({hidden[c.name.lower()] for c in tree.find_all(exp.Column) if c.name.lower() in hidden})
 
 
 def validate(
@@ -161,9 +163,9 @@ def validate(
 
     # 4. tables: every physical table must be whitelisted (CTE names excluded)
     cte_names = {c.alias_or_name.lower() for c in tree.find_all(exp.CTE)}
-    allowed = {(s.lower(), t.lower()) for s, ts in schema.items() for t in ts}
+    canonical = {(s.lower(), t.lower()): (s, t) for s, ts in schema.items() for t in ts}
     by_name: dict[str, list[str]] = {}
-    for s, t in allowed:
+    for s, t in canonical:
         by_name.setdefault(t, []).append(s)
     # CTE names are resolved per scope, but the access scope rewrite cannot tell which reference is the CTE,
     # so a CTE shadowing a warehouse table could reach unscoped rows.
@@ -182,12 +184,13 @@ def validate(
         if not db:  # tolerate unqualified names when unambiguous, and qualify them
             if len(by_name.get(name, [])) == 1:
                 db = by_name[name][0]
-                t.set("db", exp.to_identifier(db))
+                t.set("db", exp.to_identifier(canonical[(db, name)][0]))
             else:
                 return rep.fail("tables", f"unknown or ambiguous table '{name}'")
-        if (db, name) not in allowed:
+        key = canonical.get((db, name))
+        if key is None:
             return rep.fail("tables", f"table '{db}.{name}' is not whitelisted")
-        used.add(f"{db}.{name}")
+        used.add(f"{key[0]}.{key[1]}")
     rep.tables = sorted(used)
     rep.passed("tables", ", ".join(rep.tables) or "(none)")
 
@@ -211,13 +214,21 @@ def validate(
 
     # 6. concept IDs: any literal that looks like a concept id must exist (no invented ids)
     lits = _concept_literals(tree)
-    existing = known_concepts(lits) if callable(known_concepts) and lits else known_concepts
-    unknown = sorted(lits - set(existing)) if lits else []
+    if scope is not None and scope.restricted and scope.visible_local_concepts is not None:
+        checkable = {cid for cid in lits if cid < LOCAL_CONCEPT_BASE or cid in scope.visible_local_concepts}
+    else:
+        checkable = lits
+    if checkable:
+        existing = (set(known_concepts(checkable)) if callable(known_concepts) else set(known_concepts)) & checkable
+    else:
+        existing = set()
+    unknown = sorted(lits - existing) if lits else []
     if unknown:
         return rep.fail("concept ids", f"concept_id(s) {unknown} do not exist in omop.concept")
     rep.concept_ids = sorted(lits)
     rep.passed("concept ids", f"{len(lits)} literal concept id(s), all exist" if lits else "none used")
 
+    rep.model_sql = tree.sql(dialect=DIALECT, pretty=True)
     # 7. access scope: last, so every earlier check judged the SQL the model wrote
     if scope is not None:
         tree = apply_scope(tree, full_schema, scope)

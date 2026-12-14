@@ -10,9 +10,17 @@ from typing import Any
 
 import pandas as pd
 
-from . import config
+from . import access, config
 from .access import AccessScope, Schema, scoped_schema
-from .concepts import ConceptHit, ConceptIndex, Resolution, ValueHit, candidate_mentions
+from .concepts import (
+    ConceptHit,
+    ConceptIndex,
+    Resolution,
+    ValueHit,
+    candidate_mentions,
+    coverage_allowed,
+    local_concept_visible,
+)
 from .conversation import Turn, format_history, recent
 from .engine import ExecResult, Warehouse
 from .guard import GuardReport, validate
@@ -102,44 +110,52 @@ def format_schema_prompt(
     return "\n".join(lines)
 
 
-def format_concepts_prompt(resolutions: list[Resolution]) -> str:
+def format_concepts_prompt(resolutions: list[Resolution], scope: AccessScope | None = None) -> str:
     """Render resolved semantic entities, OMOP concept IDs, value sets, and study coverage."""
-    if not resolutions:
-        return "No specific medical concepts matched automatically. You may query `omop.concept` or `catalog.concept_coverage` if needed."
+    blocks: list[str] = []
 
-    lines: list[str] = ["### Resolved Semantic Entities & Concept Mappings:"]
-    lines.append("Use these verified Concept IDs in your SQL WHERE clauses (never fabricate concept IDs):")
+    def _safe_part(prefix: str, val: Any) -> str:
+        if val is None or pd.isna(val) or not str(val).strip():
+            return ""
+        return f"{prefix}{val}"
 
     for res in resolutions:
-        lines.append(f'\nMention in question: "{res.mention}"')
-        if res.concepts:
-            for c in res.concepts:
+        concepts = [c for c in res.concepts if local_concept_visible(c.concept_id, scope)]
+        values = [v for v in res.values if local_concept_visible(v.concept_id, scope)]
+        if not concepts and not values:
+            continue
+        blocks.append(f'\nMention in question: "{res.mention}"')
+        for c in concepts:
+            parts = []
+            for cv in c.coverage:
+                if not coverage_allowed(cv.get("study_id"), c.concept_id, cv.get("modality"), scope):
+                    continue
+                m = _safe_part(", ", cv.get("modality"))
+                u = _safe_part(", unit=", cv.get("units"))
+                vt = _safe_part(", val_type=", cv.get("value_types"))
+                parts.append(
+                    f"Study {cv.get('study_id')} ({cv.get('source_table')}{m}{u}{vt}, N={cv.get('n_persons')})"
+                )
+            cov_str = "; ".join(parts) or "No recorded occurrences"
+            blocks.append(f'  - Concept ID: `{c.concept_id}` -> "{c.concept_name}" (Domain: {c.domain_id})')
+            blocks.append(f"    Coverage: {cov_str}")
+            if c.values:
+                blocks.append(f"    Available observation values: {', '.join(repr(v) for v in c.values[:10])}")
+            descendants = [d for d in c.descendants if local_concept_visible(d[0], scope)]
+            if descendants:
+                desc_str = ", ".join(f"`{d[0]}` ({d[1]})" for d in descendants[:8])
+                blocks.append(f"    Subtypes / descendants: {desc_str}")
+        for v in values:
+            blocks.append(f"  - Exact Value: column `{v.table_column}` = '{v.value}' (match score: {v.score:.0f})")
 
-                def _safe_part(prefix: str, val: Any) -> str:
-                    if val is None or pd.isna(val) or not str(val).strip():
-                        return ""
-                    return f"{prefix}{val}"
+    if not blocks:
+        return "No specific medical concepts matched automatically. You may query `omop.concept` or `catalog.concept_coverage` if needed."
 
-                parts = []
-                for cv in c.coverage:
-                    m = _safe_part(", ", cv.get("modality"))
-                    u = _safe_part(", unit=", cv.get("units"))
-                    vt = _safe_part(", val_type=", cv.get("value_types"))
-                    parts.append(
-                        f"Study {cv.get('study_id')} ({cv.get('source_table')}{m}{u}{vt}, N={cv.get('n_persons')})"
-                    )
-                cov_str = "; ".join(parts) or "No recorded occurrences"
-                lines.append(f'  - Concept ID: `{c.concept_id}` -> "{c.concept_name}" (Domain: {c.domain_id})')
-                lines.append(f"    Coverage: {cov_str}")
-                if c.values:
-                    lines.append(f"    Available observation values: {', '.join(repr(v) for v in c.values[:10])}")
-                if c.descendants:
-                    desc_str = ", ".join(f"`{d[0]}` ({d[1]})" for d in c.descendants[:8])
-                    lines.append(f"    Subtypes / descendants: {desc_str}")
-        if res.values:
-            for v in res.values:
-                lines.append(f"  - Exact Value: column `{v.table_column}` = '{v.value}' (match score: {v.score:.0f})")
-
+    lines: list[str] = [
+        "### Resolved Semantic Entities & Concept Mappings:",
+        "Use these verified Concept IDs in your SQL WHERE clauses (never fabricate concept IDs):",
+        *blocks,
+    ]
     return "\n".join(lines)
 
 
@@ -239,7 +255,7 @@ class QueryPlanner:
         """Plan, validate and dry-run SQL; with a ``scope`` the model only sees, and the SQL only reads, what the user may."""
         # Step 1: Semantic Entity Resolution
         resolutions = self.extract_and_resolve(question, history, scope)
-        concepts_prompt = format_concepts_prompt(resolutions)
+        concepts_prompt = format_concepts_prompt(resolutions, scope=scope)
         earlier = format_history(history, include_sql=True)
         context = f"{earlier}\n\nCurrent follow-up question" if earlier else "User Question"
 
@@ -304,8 +320,10 @@ Generate a deterministic execution plan and SQL query formatted as the required 
                 messages.append({"role": "user", "content": feedback})
                 continue
 
-            # Step 3: Local Dry-run / Execution Test
+            # Step 3: Local Dry-run / Execution Test (always execute the scoped SQL; redact raw errors before exposing)
             exec_res = self.wh.execute(guard_report.sql)
+            if exec_res.error:
+                exec_res.error = access.redact(exec_res.error, scope)
             attempt.exec_result = exec_res
 
             if exec_res.error:
@@ -319,14 +337,14 @@ Generate a deterministic execution plan and SQL query formatted as the required 
                 messages.append({"role": "user", "content": feedback})
                 continue
 
-            # Both guardrail and execution succeeded
+            # Both guardrail and execution succeeded; expose only the unscoped model SQL
             return PlanResult(
                 status="ok",
                 question=question,
                 resolutions=resolutions,
                 reasoning_steps=reasoning,
                 data_sources=data_sources,
-                sql=guard_report.sql,
+                sql=guard_report.model_sql,
                 guard_report=guard_report,
                 exec_result=exec_res,
                 clarification_message=None,
@@ -341,13 +359,18 @@ Generate a deterministic execution plan and SQL query formatted as the required 
         elif last_attempt.exec_result and last_attempt.exec_result.error:
             last_err = last_attempt.exec_result.error
 
+        failed_sql = (
+            last_attempt.guard_report.model_sql
+            if last_attempt.guard_report and last_attempt.guard_report.model_sql
+            else last_attempt.raw_response.get("query", "")
+        )
         return PlanResult(
             status="failed",
             question=question,
             resolutions=resolutions,
             reasoning_steps=last_attempt.raw_response.get("reasoning_steps", "Failed validation after retries"),
             data_sources=last_attempt.raw_response.get("data_sources", []),
-            sql=last_attempt.raw_response.get("query", ""),
+            sql=failed_sql,
             guard_report=last_attempt.guard_report,
             exec_result=last_attempt.exec_result,
             clarification_message=f"Query generation failed after {max_attempts} attempts. Last issue: {last_err}",

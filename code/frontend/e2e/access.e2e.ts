@@ -77,14 +77,59 @@ test('admin edits a user and sees why the last admin cannot be demoted', async (
 
   await page.getByRole('button', { name: 'Edit ada@example.com' }).click();
   const dialog = page.getByRole('dialog', { name: 'Edit user' });
+  const levelSelect = dialog.getByLabel('Access level');
+  await expect(levelSelect).toBeDisabled();
+  await expect(levelSelect.locator('option:checked')).toHaveText('Full access');
   await dialog.getByRole('combobox', { name: /^Role/ }).selectOption('researcher');
+  await expect(levelSelect).toBeEnabled();
   await dialog.getByRole('button', { name: 'Save changes' }).click();
   await expect(dialog.getByRole('alert')).toContainText('At least one active administrator');
   await dialog.getByRole('button', { name: 'Cancel' }).click();
 
   await page.getByRole('button', { name: 'Edit ian@example.com' }).click();
-  await dialog.getByLabel('Access level').selectOption('Level 2');
+  await levelSelect.selectOption('Level 2');
   await dialog.getByRole('button', { name: 'Save changes' }).click();
   await expect(dialog).toBeHidden();
   expect(sent.user.at(-1)).toEqual({ role: 'intern', status: 'active', access_level: 2 });
+
+  await page.getByRole('button', { name: 'Edit ian@example.com' }).click();
+  await dialog.getByRole('combobox', { name: /^Role/ }).selectOption('admin');
+  await expect(levelSelect).toBeDisabled();
+  await expect(levelSelect.locator('option:checked')).toHaveText('Full access');
+  await dialog.getByRole('button', { name: 'Save changes' }).click();
+  await expect(dialog).toBeHidden();
+  expect(sent.user.at(-1)).toEqual({ role: 'admin', status: 'active', access_level: null });
+});
+
+test('saving an unrelated study change preserves overlapping personal grants', async ({ page }) => {
+  const sent = await mockAccess(page);
+  await page.goto('/admin/access');
+
+  await page.getByRole('button', { name: /Rhea Researcher/ }).click();
+  await page.getByRole('checkbox', { name: /Synthetic cohort B/ }).check();
+  await page.getByRole('button', { name: 'Save access' }).click();
+  await expect(page.getByRole('status')).toContainText('Study access saved for Rhea Researcher');
+
+  await page.getByRole('tab', { name: 'User types' }).click();
+  const researcher = page.getByRole('region', { name: 'Researcher' });
+  await researcher.getByRole('checkbox', { name: /Synthetic cohort B/ }).check();
+  await researcher.getByRole('button', { name: 'Save' }).click();
+  await expect(researcher.getByRole('status')).toContainText('Study access saved for Researcher');
+
+  await page.getByRole('tab', { name: 'Study access' }).click();
+  const overlappingStudy = page.getByRole('checkbox', { name: /Synthetic cohort B/ });
+  await expect(overlappingStudy).toBeChecked();
+  await expect(overlappingStudy).toBeDisabled();
+  await expect(page.getByText('via Researcher role')).toBeVisible();
+  await expect(page.getByText('also granted personally')).toBeVisible();
+
+  await page.getByRole('checkbox', { name: /Synthetic cohort A/ }).check();
+  await page.getByRole('button', { name: 'Save access' }).click();
+  await expect(page.getByRole('status')).toContainText('Study access saved for Rhea Researcher');
+  expect(sent.studies.at(-1)).toEqual({ study_ids: ['IMO-902', 'IMO-901'] });
+
+  await page.getByRole('checkbox', { name: /Synthetic cohort A/ }).uncheck();
+  await page.getByRole('button', { name: 'Save access' }).click();
+  await expect(page.getByRole('status')).toContainText('Study access saved for Rhea Researcher');
+  expect(sent.studies.at(-1)).toEqual({ study_ids: ['IMO-902'] });
 });

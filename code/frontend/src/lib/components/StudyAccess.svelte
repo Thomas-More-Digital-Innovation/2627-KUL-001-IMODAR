@@ -1,6 +1,6 @@
 <script lang="ts">
   import { invalidateAll } from '$app/navigation';
-  import { sameIds, splitUserStudies, titleCase } from '#lib/access.ts';
+  import { sameIds, titleCase, userStudyGrants } from '#lib/access.ts';
   import { access, type ManagedUser } from '#lib/api/access.ts';
   import { messageOf } from '#lib/api/http.ts';
   import type { AdminStudy } from '#lib/api/studies.ts';
@@ -21,12 +21,11 @@
   );
   const selected = $derived(users.find((user) => user.id === selectedId) ?? users[0]);
   const isAdmin = $derived(selected?.role === 'admin');
-  const split = $derived(
-    selected ? splitUserStudies(selected) : { viaRole: [] as string[], personal: [] as string[] },
+  const grants = $derived(
+    selected ? userStudyGrants(selected) : { viaRole: new Set<string>(), personal: [] as string[] },
   );
-  const roleStudies = $derived(new Set(split.viaRole));
-  let granted = $derived([...split.personal]);
-  const changed = $derived(!!selected && !sameIds(granted, split.personal));
+  let granted = $derived([...grants.personal]);
+  const changed = $derived(!!selected && !sameIds(granted, grants.personal));
 
   function select(user: ManagedUser) {
     selectedId = user.id;
@@ -97,8 +96,9 @@
         {studies}
         bind:granted
         disabled={busy}
-        locked={roleStudies}
+        locked={grants.viaRole}
         lockedNote={`via ${titleCase(selected.role)} role`}
+        overlapNote="also granted personally"
         allLocked={isAdmin}
       />
       {#if error}<Notice role="alert">{error}</Notice>{/if}
@@ -107,7 +107,7 @@
         <Button
           type="button"
           disabled={!changed || busy}
-          onclick={() => (granted = [...split.personal])}
+          onclick={() => (granted = [...grants.personal])}
         >
           Cancel
         </Button>

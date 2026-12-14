@@ -5,14 +5,22 @@ import io
 import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import delete
+from sqlalchemy import delete, select
 
 from imodar import config
 from imodar.api import main, studies
 from imodar.api.auth import Principal, require_user
 from imodar.api.main import app
 from imodar.api.warehouse_state import WarehouseState
-from imodar.db.models import Role, StudyImport, User, VocabularyLoad
+from imodar.db.models import (
+    Role,
+    RoleStudyGrant,
+    StudyFieldLevel,
+    StudyGrant,
+    StudyImport,
+    User,
+    VocabularyLoad,
+)
 from imodar.db.session import get_session
 from imodar.engine import open_read_only
 from imodar.ingest import service, vocabulary_service
@@ -58,6 +66,9 @@ def client(session, admin, tmp_path, monkeypatch):
     yield TestClient(app)
     app.dependency_overrides.clear()
     session.rollback()
+    session.execute(delete(StudyGrant))
+    session.execute(delete(RoleStudyGrant))
+    session.execute(delete(StudyFieldLevel))
     session.execute(delete(StudyImport))
     session.execute(delete(VocabularyLoad))
     session.commit()
@@ -200,6 +211,30 @@ def test_deleting_a_study_removes_everything_and_allows_a_new_import(client, tmp
         assert con.execute("SELECT count(*) FROM omop.measurement").fetchone()[0] == 0
     assert [v.name for v in config.DB_PATH.parent.glob("imodar.*.duckdb")] == [config.DB_PATH.resolve().name]
     import_study(client)
+
+
+def test_deleting_a_study_removes_access_rules(client, session):
+    import_study(client)
+    intern = User(email="intern@example.com", full_name="Intern", role=Role.INTERN)
+    session.add(intern)
+    session.flush()
+    session.add_all(
+        [
+            StudyGrant(user_id=intern.id, study_id="IMO-950"),
+            StudyGrant(user_id=intern.id, study_id="OTHER-1"),
+            RoleStudyGrant(role=Role.INTERN, study_id="IMO-950"),
+            RoleStudyGrant(role=Role.INTERN, study_id="OTHER-1"),
+            StudyFieldLevel(study_id="IMO-950", field_key="column:omop.person.age_years", level=4),
+            StudyFieldLevel(study_id="OTHER-1", field_key="column:omop.person.age_years", level=4),
+        ]
+    )
+    session.commit()
+
+    assert client.delete("/api/admin/studies/IMO-950").status_code == 204
+    session.expire_all()
+    assert list(session.scalars(select(StudyGrant.study_id))) == ["OTHER-1"]
+    assert list(session.scalars(select(RoleStudyGrant.study_id))) == ["OTHER-1"]
+    assert list(session.scalars(select(StudyFieldLevel.study_id))) == ["OTHER-1"]
 
 
 def test_deleting_unknown_or_invalid_studies(client):

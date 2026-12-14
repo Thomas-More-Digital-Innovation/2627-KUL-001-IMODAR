@@ -14,10 +14,41 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
+import pandas as pd
+
 from . import config
-from .access import AccessScope
+from .access import LOCAL_CONCEPT_BASE, AccessScope
 from .engine import Warehouse
 from .reranker import Reranker, get_reranker
+
+ValueProvenance = tuple[str, int | None, str | None]  # (study_id, concept_id, modality)
+
+
+def local_concept_visible(concept_id: int | None, scope: AccessScope | None) -> bool:
+    """Whether ``concept_id`` may be surfaced to ``scope`` (filters site-local concepts from ungranted studies)."""
+    if concept_id is None or scope is None or scope.visible_local_concepts is None:
+        return True
+    return concept_id < LOCAL_CONCEPT_BASE or concept_id in scope.visible_local_concepts
+
+
+def coverage_allowed(
+    study_id: str | None,
+    concept_id: int | None,
+    modality: object,
+    scope: AccessScope | None,
+) -> bool:
+    """Whether a ``catalog.concept_coverage`` row is visible; hides combined rows if any listed modality is hidden."""
+    if not local_concept_visible(concept_id, scope):
+        return False
+    if scope is None:
+        return True
+    if not scope.allows(study_id, concept=concept_id):
+        return False
+    if isinstance(modality, str):
+        parts = [part.strip() for part in modality.split(",") if part.strip()]
+        if parts:
+            return all(scope.allows(study_id, concept=concept_id, modality=part) for part in parts)
+    return True
 
 
 @dataclass
@@ -117,14 +148,23 @@ class ConceptIndex:
         for key in self.exact_lookup:
             self.exact_lookup[key].sort(key=lambda cid: (len(self.coverage.get(cid, [])) > 0, -cid), reverse=True)
 
-        # 3. Categorical value exact lookup; each value remembers the studies it occurs in, so a scoped
-        # user is only offered values they could read themselves.
+        # 3. Categorical value exact lookup; each value remembers the (study, concept, modality) rows it
+        # occurs in, so a scoped user is only offered values they could read themselves.
         self.exact_value_lookup: dict[str, list[dict]] = {}
-        self.value_studies: dict[tuple[str, str, int | None], set[str]] = {}
+        self.value_provenance: dict[tuple[str, str, int | None], set[ValueProvenance]] = {}
 
         items: dict[tuple[str, str, int | None], dict] = {}
 
-        def add_value(texts: tuple, table_column: str, value: object, cid: int | None, study: str) -> None:
+        def add_value(
+            texts: tuple,
+            table_column: str,
+            value: object,
+            cid: int | None,
+            study: str,
+            *,
+            row_concept: int | None = None,
+            row_modality: str | None = None,
+        ) -> None:
             key = (table_column, str(value), cid)
             if key not in items:
                 items[key] = {
@@ -137,7 +177,8 @@ class ConceptIndex:
                 listed = self.exact_value_lookup.setdefault(text, [])
                 if not any(i is items[key] for i in listed):
                     listed.append(items[key])
-            self.value_studies.setdefault(key, set()).add(study)
+            provenance_concept = cid if row_concept is None else row_concept
+            self.value_provenance.setdefault(key, set()).add((study, provenance_concept, row_modality))
 
         for col in ("gene_symbol", "variant_type", "cnv_status", "fusion_gene", "ngs_panel"):
             for r in wh.query_df(
@@ -148,15 +189,27 @@ class ConceptIndex:
             "SELECT DISTINCT observation_concept_id cid, value_as_string v, value_source_value s, study_id "
             "FROM omop.observation"
         ).itertuples():
-            add_value((r.v, r.s), "omop.observation.value_as_string", r.v, int(r.cid), r.study_id)
+            obs_cid = None if pd.isna(r.cid) else int(r.cid)
+            add_value((r.v, r.s), "omop.observation.value_as_string", r.v, obs_cid, r.study_id)
         for r in wh.query_df(
             "SELECT DISTINCT specimen_type v, study_id FROM omop.specimen WHERE specimen_type IS NOT NULL"
         ).itertuples():
             add_value((r.v,), "omop.specimen.specimen_type", r.v, None, r.study_id)
         for r in wh.query_df(
-            "SELECT DISTINCT timepoint v, study_id FROM omop.measurement WHERE timepoint IS NOT NULL"
+            "SELECT DISTINCT timepoint v, study_id, measurement_concept_id cid, modality "
+            "FROM omop.measurement WHERE timepoint IS NOT NULL"
         ).itertuples():
-            add_value((r.v,), "omop.measurement.timepoint", r.v, None, r.study_id)
+            row_cid = None if pd.isna(r.cid) else int(r.cid)
+            row_mod = None if pd.isna(r.modality) else str(r.modality)
+            add_value(
+                (r.v,),
+                "omop.measurement.timepoint",
+                r.v,
+                None,
+                r.study_id,
+                row_concept=row_cid,
+                row_modality=row_mod,
+            )
 
         # 4. Observation value sets (per study, for scoping) and hierarchies
         vals = wh.query_df(
@@ -177,6 +230,8 @@ class ConceptIndex:
 
     def observation_values(self, concept_id: int, scope: AccessScope | None = None) -> list[str]:
         """The concept's observed values, most frequent first, counting only rows the scope can read."""
+        if not local_concept_visible(concept_id, scope):
+            return []
         counts: dict[str, int] = {}
         for study, value, n in self.obs_values.get(concept_id, []):
             if scope is None or scope.allows(study, column=OBSERVATION_VALUE, concept=concept_id):
@@ -184,12 +239,13 @@ class ConceptIndex:
         return sorted(counts, key=lambda v: -counts[v])
 
     def visible_coverage(self, concept_id: int, scope: AccessScope | None = None) -> list[dict]:
+        if not local_concept_visible(concept_id, scope):
+            return []
         if scope is None:
             return self.coverage.get(concept_id, [])
         out = []
         for entry in self.coverage.get(concept_id, []):
-            modality = entry.get("modality") if isinstance(entry.get("modality"), str) else None
-            if not scope.allows(entry["study_id"], concept=concept_id, modality=modality):
+            if not coverage_allowed(entry["study_id"], concept_id, entry.get("modality"), scope):
                 continue
             out.append(
                 {
@@ -202,10 +258,15 @@ class ConceptIndex:
         return out
 
     def value_visible(self, table_column: str, value: str, concept_id: int | None, scope: AccessScope | None) -> bool:
+        if not local_concept_visible(concept_id, scope):
+            return False
         if scope is None or not scope.restricted:
             return True
-        studies = self.value_studies.get((table_column, value, concept_id), set())
-        return any(scope.allows(s, column=table_column, concept=concept_id) for s in studies)
+        provenance = self.value_provenance.get((table_column, value, concept_id), set())
+        return any(
+            scope.allows(study, column=table_column, concept=row_cid, modality=row_mod)
+            for study, row_cid, row_mod in provenance
+        )
 
     def search(
         self, term: str, k: int = 3, domain: str | None = None, scope: AccessScope | None = None
@@ -216,25 +277,37 @@ class ConceptIndex:
         # 1. Exact match (instant O(1) resolution for codes, symbols, exact concept names)
         norm = term.strip().lower()
         if norm in self.exact_lookup:
-            for cid in self.exact_lookup[norm][:k]:
-                c = self.concepts.get(cid)
-                if c and (not domain or c.domain_id == domain):
-                    hits.append(
-                        ConceptHit(
-                            concept_id=cid,
-                            concept_name=c.concept_name,
-                            domain_id=c.domain_id,
-                            matched_on=term.strip(),
-                            score=100.0,
-                            source="exact",
-                        )
+            candidates = [
+                (cid, c)
+                for cid in dict.fromkeys(self.exact_lookup[norm])
+                if local_concept_visible(cid, scope)
+                and (c := self.concepts.get(cid)) is not None
+                and (not domain or c.domain_id == domain)
+            ]
+            if scope is not None:
+                candidates.sort(
+                    key=lambda item: (len(self.visible_coverage(item[0], scope)) > 0, -item[0]),
+                    reverse=True,
+                )
+            for cid, c in candidates[:k]:
+                hits.append(
+                    ConceptHit(
+                        concept_id=cid,
+                        concept_name=c.concept_name,
+                        domain_id=c.domain_id,
+                        matched_on=term.strip(),
+                        score=100.0,
+                        source="exact",
                     )
+                )
 
         # 2. Semantic Vector Search in Qdrant (optionally reranked with a cross-encoder)
         if not hits:
-            fetch_k = max(k * 5, 15) if self.reranker else k
+            restricted_locals = scope is not None and scope.visible_local_concepts is not None
+            fetch_k = max(k * 5, 15) if (self.reranker or restricted_locals) else k
             threshold = 0.50 if self.reranker else 0.60
             q_hits = self.qdrant_store.search_concepts(term, k=fetch_k, score_threshold=threshold)
+            q_hits = [qh for qh in q_hits if local_concept_visible(qh["concept_id"], scope)]
             if domain:
                 q_hits = [
                     qh
@@ -262,7 +335,9 @@ class ConceptIndex:
         for h in hits:
             h.coverage = self.visible_coverage(h.concept_id, scope)
             h.values = self.observation_values(h.concept_id, scope)[:30]
-            h.descendants = self.descendants.get(h.concept_id, [])
+            h.descendants = [
+                (cid, name) for cid, name in self.descendants.get(h.concept_id, []) if local_concept_visible(cid, scope)
+            ]
         return hits
 
     def search_values(self, term: str, k: int = 5, scope: AccessScope | None = None) -> list[ValueHit]:
@@ -292,8 +367,13 @@ class ConceptIndex:
 
         # 2. Semantic Vector Search in Qdrant with BGE-M3
         if not hits:
-            q_hits = self.qdrant_store.search_values(term, k=k, score_threshold=0.65)
-            for qh in q_hits:
+            restricted = scope is not None and (scope.restricted or scope.visible_local_concepts is not None)
+            fetch_k = max(k * 5, 15) if restricted else k
+            q_hits = self.qdrant_store.search_values(term, k=fetch_k, score_threshold=0.65)
+            visible_q = [
+                qh for qh in q_hits if self.value_visible(qh["table_column"], qh["value"], qh.get("concept_id"), scope)
+            ]
+            for qh in visible_q[:k]:
                 cid = qh.get("concept_id")
                 c_name = self.concepts[cid].concept_name if cid and cid in self.concepts else None
                 hits.append(
@@ -308,7 +388,7 @@ class ConceptIndex:
                     )
                 )
 
-        return [h for h in hits if self.value_visible(h.table_column, h.value, h.concept_id, scope)]
+        return hits
 
     def resolve(self, mentions: list[str], scope: AccessScope | None = None) -> list[Resolution]:
         seen, res = set(), []

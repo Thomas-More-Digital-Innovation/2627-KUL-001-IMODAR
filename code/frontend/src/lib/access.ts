@@ -12,15 +12,15 @@ export const toSetting = (field: StudyField): FieldSetting => ({
   level: field.level,
 });
 
-/** Splits a user's study grants into role-inherited studies and extra personal grants. */
-export function splitUserStudies(user: Pick<ManagedUser, 'study_ids' | 'role_study_ids'>): {
-  viaRole: string[];
+/** Separates a user's role-inherited studies from their full personal grants, keeping overlaps. */
+export function userStudyGrants(user: Pick<ManagedUser, 'study_ids' | 'role_study_ids'>): {
+  viaRole: Set<string>;
   personal: string[];
 } {
-  const viaRole = [...user.role_study_ids];
-  const roleSet = new Set(viaRole);
-  const personal = user.study_ids.filter((id) => !roleSet.has(id));
-  return { viaRole, personal };
+  return {
+    viaRole: new Set(user.role_study_ids),
+    personal: [...new Set(user.study_ids)],
+  };
 }
 
 export function sameIds(a: string[], b: string[]): boolean {

@@ -120,6 +120,7 @@ def set_user_studies(user_id: int, body: StudyGrantsRequest, db: Db) -> ManagedU
     try:
         user = access.set_grants(db, user_id, body.study_ids, _known_studies(db))
     except access.AccessError as error:
+        db.rollback()
         raise _http(error) from None
     return _one(db, user)
 
@@ -136,6 +137,7 @@ def set_role_levels(body: RoleLevelsRequest, db: Db) -> list[RoleLevel]:
     try:
         levels = access.set_role_levels(db, {item.role: item.level for item in body.levels})
     except access.AccessError as error:
+        db.rollback()
         raise _http(error) from None
     return [RoleLevel(role=role, level=level) for role, level in levels.items()]
 
