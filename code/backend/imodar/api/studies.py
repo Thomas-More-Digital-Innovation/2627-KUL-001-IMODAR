@@ -111,11 +111,12 @@ def delete_study(
 ) -> None:
     """Permanently remove a study from the warehouse, with its import and uploaded files."""
     try:
-        service.delete_study(db, study_id)
+        reloaded = service.delete_study(db, study_id)
     except IngestError as error:
         raise to_http(error) from None
-    # Reopened before responding, so the list the admin reloads next no longer shows the study.
-    import_runner.reindex(state.reload())
+    # Reopening again here, outside the maintenance gate, could install an older snapshot over a newer one.
+    if reloaded is not None:
+        import_runner.reindex(reloaded)
 
 
 @router.post("/study-imports", status_code=201)

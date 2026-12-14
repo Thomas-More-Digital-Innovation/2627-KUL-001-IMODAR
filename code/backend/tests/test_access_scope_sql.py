@@ -871,3 +871,50 @@ def test_trimmed_modality_normalisation_in_single_and_list_sql_columns(tmp_path)
         assert profile["catalog.studies.modalities"] == ["clinical"]
     finally:
         opened.con.close()
+
+
+def test_tab_and_newline_padded_modalities_follow_the_editor_key(tmp_path):
+    from imodar.access import split_modalities
+
+    assert split_modalities("\tCT\n, \r luminex\f") == ["CT", "luminex"]
+
+    path = tmp_path / "modality_ws.duckdb"
+    create_empty(path)
+    con = duckdb.connect(str(path))
+    try:
+        con.execute("INSERT INTO omop.concept VALUES (10, 'Marker 10', 'Measurement', 'LOINC', 'Lab Test', 'S', 'L')")
+        con.execute(
+            """
+            INSERT INTO omop.measurement (
+                measurement_id, person_id, study_id, measurement_concept_id, modality, value_as_number
+            ) VALUES (1, 1, 'A', 10, chr(9) || 'CT', 1.0), (2, 1, 'A', 10, 'CT' || chr(10), 2.0), (3, 1, 'A', 10, 'MR', 3.0)
+            """
+        )
+        con.execute(
+            """
+            INSERT INTO imaging.radiology_series (series_uid, study_uid, person_id, study_id, modality) VALUES
+                ('s1', 'st1', 1, 'A', chr(9) || 'CT'), ('s2', 'st1', 1, 'A', 'MR')
+            """
+        )
+    finally:
+        con.close()
+
+    opened = Warehouse(path)
+    try:
+        scope = build_scope(
+            opened.schema, admin=False, effective_level=1, study_ids=["A"], levels={("A", "modality:CT"): 3}
+        )
+        _, meas = _run(opened, "SELECT measurement_id FROM omop.measurement ORDER BY measurement_id", scope)
+        assert meas["measurement_id"].tolist() == [3]
+        _, rad = _run(opened, "SELECT modality FROM imaging.radiology_series", scope)
+        assert rad["modality"].tolist() == ["MR"]
+    finally:
+        opened.con.close()
+
+
+def test_redact_matches_sql_escaped_modality_names():
+    from imodar.access import StudyScope
+
+    scope = AccessScope(studies=(StudyScope("A", hidden_modalities=frozenset({"O'Brien panel"})),), level=1)
+    label = "(SELECT count(*) FROM m WHERE NOT trim(modality) IN ('O''Brien panel'))"
+    assert "Brien" not in redact(label, scope)

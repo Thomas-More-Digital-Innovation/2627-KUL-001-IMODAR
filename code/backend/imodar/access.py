@@ -66,11 +66,20 @@ def modality_key(name: str) -> str:
     return f"modality:{name}"
 
 
+# Python and DuckDB must strip the same characters, or a padded name escapes the rule shown in the editor.
+MODALITY_WHITESPACE = "\t\n\f\r "
+_EDGE_WHITESPACE = f"^[{MODALITY_WHITESPACE}]+|[{MODALITY_WHITESPACE}]+$"
+
+
 def split_modalities(value: str | None) -> list[str]:
     """Split a raw single or comma-separated modality string into trimmed, non-empty names."""
     if not value:
         return []
-    return [part for item in value.split(",") if (part := item.strip())]
+    return [part for item in value.split(",") if (part := item.strip(MODALITY_WHITESPACE))]
+
+
+def _sql_strip(expr: exp.Expression) -> exp.Expression:
+    return exp.func("regexp_replace", expr, exp.convert(_EDGE_WHITESPACE), exp.convert(""), exp.convert("g"))
 
 
 def default_level(field_key: str) -> int:
@@ -237,7 +246,7 @@ def _in(column: exp.Expression, values: Iterable[str | int]) -> exp.Expression:
 def _trimmed_modality_list(col: exp.Expression) -> exp.Expression:
     split = exp.func("string_split", col.copy(), exp.convert(","))
     item = exp.to_identifier("m")
-    return exp.func("list_transform", split, exp.Lambda(this=exp.func("trim", item.copy()), expressions=[item]))
+    return exp.func("list_transform", split, exp.Lambda(this=_sql_strip(item.copy()), expressions=[item]))
 
 
 def _modality_hidden_expr(schema: str, table: str, hidden_modalities: Iterable[str]) -> exp.Expression:
@@ -246,7 +255,7 @@ def _modality_hidden_expr(schema: str, table: str, hidden_modalities: Iterable[s
     if (schema.lower(), table.lower()) in COMBINED_MODALITY_TABLES:
         trimmed = _trimmed_modality_list(col)
         return exp.func("list_has_any", trimmed, exp.Array(expressions=[exp.convert(v) for v in values]))
-    return _in(exp.func("trim", col), values)
+    return _in(_sql_strip(col), values)
 
 
 def _row_filter(scope: AccessScope, schema: str, table: str, cols: Mapping[str, str]) -> exp.Expression:
@@ -497,7 +506,10 @@ def redact(text: str, scope: AccessScope | None) -> str:
     )
     if hidden_modalities:
         mod_pat = re.compile(
-            r"(?<!\w)(?:" + "|".join(re.escape(m) for m in hidden_modalities) + r")(?!\w)",
+            # DuckDB doubles apostrophes in generated labels, so match that spelling too.
+            r"(?<!\w)(?:"
+            + "|".join(re.escape(v) for m in hidden_modalities for v in dict.fromkeys((m, m.replace("'", "''"))))
+            + r")(?!\w)",
             re.IGNORECASE,
         )
         text = mod_pat.sub("[hidden]", text)

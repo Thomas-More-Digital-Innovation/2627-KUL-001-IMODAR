@@ -8,11 +8,12 @@ from fastapi.testclient import TestClient
 from sqlalchemy import delete, select
 
 from imodar import config
-from imodar.api import main, studies
+from imodar.api import main, studies, warehouse_state
 from imodar.api.auth import Principal, require_user
 from imodar.api.main import app
 from imodar.api.warehouse_state import WarehouseState
 from imodar.db.models import (
+    ImportStatus,
     Role,
     RoleStudyGrant,
     StudyFieldLevel,
@@ -60,6 +61,7 @@ def client(session, admin, tmp_path, monkeypatch):
     state = WarehouseState(warehouse)
     monkeypatch.setattr(main, "state", state)
     monkeypatch.setattr(studies, "state", state)
+    monkeypatch.setattr(warehouse_state, "state", state)
     app.dependency_overrides[get_session] = lambda: session
     app.dependency_overrides[require_user] = lambda: admin
     app.dependency_overrides[studies.get_runner] = SyncRunner
@@ -327,3 +329,44 @@ def test_a_study_missing_from_the_warehouse_can_be_reopened_and_imported_again(c
     done = client.get(f"/api/admin/study-imports/{import_id}").json()
     assert (done["status"], done["in_warehouse"]) == ("succeeded", True)
     assert {s["study_id"]: s["status"] for s in client.get("/api/admin/studies").json()} == {"IMO-950": "imported"}
+
+
+def test_deleting_a_study_reopens_the_warehouse_once_inside_the_gate(client, monkeypatch):
+    import_study(client)
+    calls = []
+    original = WarehouseState.reload
+
+    def counting(self):
+        calls.append(self)
+        return original(self)
+
+    monkeypatch.setattr(WarehouseState, "reload", counting)
+    before = SyncRunner.refreshed
+    assert client.delete("/api/admin/studies/IMO-950").status_code == 204
+    assert len(calls) == 1
+    assert SyncRunner.refreshed == before + 1
+
+
+def test_discard_rechecks_the_status_under_the_gate(client, session):
+    from imodar.api import maintenance as gate
+
+    draft = create(client)
+    stale = session.get(StudyImport, draft["id"])
+    session.execute(
+        StudyImport.__table__.update().where(StudyImport.id == draft["id"]).values(status=ImportStatus.QUEUED.value)
+    )
+    session.commit()
+    entered = []
+    original = gate.maintenance.exclusive
+
+    def recording():
+        entered.append(True)
+        return original()
+
+    gate.maintenance.exclusive, restore = recording, original
+    try:
+        with pytest.raises(service.Conflict):
+            service.discard(session, stale)
+    finally:
+        gate.maintenance.exclusive = restore
+    assert entered

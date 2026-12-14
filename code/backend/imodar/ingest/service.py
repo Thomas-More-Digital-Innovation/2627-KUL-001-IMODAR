@@ -17,7 +17,7 @@ from ..api import warehouse_state
 from ..auth import access_service
 from ..db.models import ImportStatus, StudyImport, StudyImportFile
 from ..db.session import get_engine
-from ..engine import open_read_only
+from ..engine import Warehouse, open_read_only
 from . import storage
 from .importers import get_importer, importers
 from .manifest import StudyManifest, StudyMetadata
@@ -231,18 +231,25 @@ def reopen(db: Session, study_import: StudyImport) -> None:
 
 def discard(db: Session, study_import: StudyImport) -> None:
     """Delete an import that never reached the warehouse, with its uploads."""
-    _editable(study_import)
-    study_id = study_import.study_id
-    stored = [record.stored_name for record in study_import.files]
-    access_service.delete_study_access(db, study_id)
-    db.delete(study_import)
-    db.commit()
+    with maintenance_gate.maintenance.exclusive():
+        # Re-read under the gate: the import may have been queued since the caller loaded it.
+        db.refresh(study_import)
+        _editable(study_import)
+        study_id = study_import.study_id
+        stored = [record.stored_name for record in study_import.files]
+        access_service.delete_study_access(db, study_id)
+        db.delete(study_import)
+        db.commit()
     for name in stored:
         storage.discard(study_id, name)
 
 
-def delete_study(db: Session, study_id: str) -> None:
-    """Remove a study from the warehouse, with its import and uploaded files; the ID can then be imported again."""
+def delete_study(db: Session, study_id: str) -> Warehouse | None:
+    """Remove a study from the warehouse, with its import and uploaded files; the ID can then be imported again.
+
+    Returns the warehouse reopened inside the maintenance gate, or None when the warehouse did not change.
+    """
+    reloaded = None
     with maintenance_gate.maintenance.exclusive():
         study_import = db.scalar(select(StudyImport).where(StudyImport.study_id == study_id))
         in_warehouse = study_id in warehouse_study_ids()
@@ -261,8 +268,9 @@ def delete_study(db: Session, study_id: str) -> None:
         remap_imports(db, dict.fromkeys(removed), commit=False)
         db.commit()
         if in_warehouse:
-            warehouse_state.state.reload()
+            reloaded = warehouse_state.state.reload()
     storage.discard_study(study_id)
+    return reloaded
 
 
 def remap_imports(db: Session, moved: dict[int, int | None], *, commit: bool = True) -> None:
