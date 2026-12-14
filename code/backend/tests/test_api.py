@@ -67,6 +67,23 @@ def test_lists_only_studies_with_data(client):
     assert [study["study_id"] for study in client.get("/api/studies").json()] == ["T-1"]
 
 
+def test_lists_studies_from_a_warehouse_without_newer_catalog_columns(client):
+    # The fixture predates the metadata columns and catalog.data_files, like older warehouses.
+    (study,) = client.get("/api/studies").json()
+    assert study == {
+        "study_id": "T-1",
+        "study_name": "Test",
+        "target_condition": None,
+        "protocol_type": None,
+        "description": None,
+        "modalities": "lab",
+        "n_participants": 2,
+        "n_cases": None,
+        "n_controls": None,
+        "files": [],
+    }
+
+
 def test_analysis_includes_table_and_audit(client):
     body = ask(client, " ages ").json()
     assert body["question"] == "ages"

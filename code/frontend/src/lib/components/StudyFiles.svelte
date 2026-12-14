@@ -1,6 +1,7 @@
 <script lang="ts">
   import { messageOf } from '#lib/api/http.ts';
   import { studies, type UploadedFile } from '#lib/api/studies.ts';
+  import { fileSize } from '#lib/format.ts';
   import Button from './Button.svelte';
   import FileDrop from './FileDrop.svelte';
   import Notice from './Notice.svelte';
@@ -58,9 +59,6 @@
       busy = false;
     }
   }
-
-  const size = (bytes: number) =>
-    bytes > 1e6 ? `${(bytes / 1e6).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1e3))} kB`;
 </script>
 
 <div class="grid gap-4">
@@ -70,7 +68,7 @@
         <li class="flex items-center gap-3 rounded-lg border border-line bg-white px-4 py-3">
           <span class="flex-1">
             {file.file_name}
-            <small class="block text-[12px] text-[#637d85]">{size(file.size_bytes)}</small>
+            <small class="block text-[12px] text-[#637d85]">{fileSize(file.size_bytes)}</small>
           </span>
           <Button
             variant="danger-link"

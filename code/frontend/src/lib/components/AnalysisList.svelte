@@ -6,6 +6,10 @@
   import Dialog from './Dialog.svelte';
   import Notice from './Notice.svelte';
 
+  let {
+    open: openAnalysis,
+    highlight = true,
+  }: { open: (id: number) => void; highlight?: boolean } = $props();
   let open = $state(false);
   let candidate = $state<AnalysisSummary | null>(null);
   let navigation: HTMLElement;
@@ -41,14 +45,14 @@
     <div
       class={[
         'flex items-center rounded-[17px]',
-        item.id === analyses.activeId ? 'bg-white/12 text-white' : 'text-[#ecfeffcc]',
+        highlight && item.id === analyses.activeId ? 'bg-white/12 text-white' : 'text-[#ecfeffcc]',
       ]}
     >
       <button
         class="min-h-[63px] min-w-0 flex-1 truncate rounded-[17px] px-[17px] py-3 text-left text-[20px] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-white"
-        aria-current={item.id === analyses.activeId || undefined}
+        aria-current={(highlight && item.id === analyses.activeId) || undefined}
         disabled={analyses.busy}
-        onclick={() => analyses.select(item.id)}
+        onclick={() => openAnalysis(item.id)}
       >
         {item.title}
       </button>

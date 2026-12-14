@@ -10,6 +10,7 @@ export type GraphReport = Schemas['GraphReport'];
 export type ResultTable = Schemas['ResultTable'];
 export type SavedAnalysisResponse = Schemas['SavedAnalysisResponse'];
 export type SavedTurn = Schemas['SavedTurn'];
+export type Study = Schemas['Study'];
 
 /** Runs a question through the audited analysis pipeline. */
 export async function createAnalysis(
@@ -43,4 +44,9 @@ export async function deleteAnalysis(id: number, fetcher: typeof fetch = fetch):
     { method: 'DELETE' },
     fetcher,
   );
+}
+
+/** Lists the studies with queryable data, with the metadata and files the signed-in user may see. */
+export async function listStudies(fetcher: typeof fetch = fetch): Promise<Study[]> {
+  return (await request('/api/studies', 'The studies could not be loaded.', {}, fetcher)).json();
 }

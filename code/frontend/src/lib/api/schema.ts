@@ -757,7 +757,7 @@ export interface paths {
         };
         /**
          * List Studies
-         * @description List the studies that contain queryable data.
+         * @description List the studies that contain queryable data, with the metadata and files the user may see.
          */
         get: operations["list_studies_api_studies_get"];
         put?: never;
@@ -1403,16 +1403,31 @@ export interface components {
             /** Columns */
             columns: components["schemas"]["ColumnPreview"][];
         };
-        /** Study */
+        /**
+         * Study
+         * @description A study as a researcher may see it; ``None`` means unknown or hidden by their access level.
+         */
         Study: {
             /** Study Id */
             study_id: string;
             /** Study Name */
             study_name: string;
-            /** N Participants */
-            n_participants: number;
+            /** Target Condition */
+            target_condition: string | null;
+            /** Protocol Type */
+            protocol_type: string | null;
+            /** Description */
+            description: string | null;
             /** Modalities */
             modalities: string;
+            /** N Participants */
+            n_participants: number | null;
+            /** N Cases */
+            n_cases: number | null;
+            /** N Controls */
+            n_controls: number | null;
+            /** Files */
+            files: components["schemas"]["StudyFile"][];
         };
         /** StudyField */
         StudyField: {
@@ -1445,6 +1460,15 @@ export interface components {
             study_id: string;
             /** Fields */
             fields: components["schemas"]["StudyField"][];
+        };
+        /** StudyFile */
+        StudyFile: {
+            /** File Name */
+            file_name: string;
+            /** Asset Type */
+            asset_type: string | null;
+            /** Size Bytes */
+            size_bytes: number | null;
         };
         /** StudyGrantsRequest */
         StudyGrantsRequest: {

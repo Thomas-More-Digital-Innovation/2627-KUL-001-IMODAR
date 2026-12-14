@@ -13,11 +13,25 @@ class HealthResponse(BaseModel):
     status: Literal["ok"]
 
 
+class StudyFile(BaseModel):
+    file_name: str
+    asset_type: str | None
+    size_bytes: int | None
+
+
 class Study(BaseModel):
+    """A study as a researcher may see it; ``None`` means unknown or hidden by their access level."""
+
     study_id: str
     study_name: str
-    n_participants: int
+    target_condition: str | None
+    protocol_type: str | None
+    description: str | None
     modalities: str
+    n_participants: int | None
+    n_cases: int | None
+    n_controls: int | None
+    files: list[StudyFile]
 
 
 class AnalysisRequest(BaseModel):
