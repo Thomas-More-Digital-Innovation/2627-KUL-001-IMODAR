@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createAnalysis } from './client';
+import { createAnalysis, listStudies } from './client';
 
 describe('createAnalysis', () => {
   it('posts the question', async () => {
@@ -23,5 +23,19 @@ describe('createAnalysis', () => {
     await expect(createAnalysis({ question: 'x', graphs: false }, fetcher)).rejects.toThrow(
       message,
     );
+  });
+});
+
+describe('listStudies', () => {
+  it('returns the visible studies', async () => {
+    const study = { study_id: 'IMO-001', study_name: 'A', n_participants: 3, modalities: '' };
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(Response.json([study]));
+    await expect(listStudies(fetcher)).resolves.toEqual([study]);
+    expect(fetcher).toHaveBeenCalledWith('/api/studies', {});
+  });
+
+  it('reports failures', async () => {
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(new Response('', { status: 500 }));
+    await expect(listStudies(fetcher)).rejects.toThrow('could not be loaded');
   });
 });

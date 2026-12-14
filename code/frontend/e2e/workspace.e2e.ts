@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
 import { signIn } from './sign-in';
-import type { AnalysisResponse } from '../src/lib/api/client';
+import type { AnalysisResponse, Study } from '../src/lib/api/client';
 
 const answer: AnalysisResponse = {
   question: 'Compare CRP',
@@ -150,4 +150,47 @@ test('keeps the question when the API is unavailable', async ({ page }) => {
   await page.getByLabel('Ask a question').press('Enter');
   await expect(page.getByRole('alert')).toContainText('unavailable');
   await expect(page.getByLabel('Ask a question')).toHaveValue('Compare CRP');
+});
+
+test('shows the studies the user can query until an analysis starts', async ({ page }) => {
+  const studies: Study[] = [
+    {
+      study_id: 'IMO-001',
+      study_name: 'Cytokine panel',
+      n_participants: 42,
+      modalities: 'luminex',
+    },
+    { study_id: 'IMO-003', study_name: 'Ovarian cohort', n_participants: 120, modalities: '' },
+  ];
+  await page.route('**/api/studies', (route) => route.fulfill({ json: studies }));
+  await page.route('**/api/analyses', (route) => route.fulfill({ json: answer }));
+  await page.goto('/');
+  const overview = page.getByRole('region', { name: 'Studies you can query' });
+  await expect(overview.getByRole('row')).toHaveCount(3);
+  await expect(
+    overview.getByRole('row', { name: /Cytokine panel\s*IMO-001 42 luminex/ }),
+  ).toBeVisible();
+  await expect(overview.getByRole('row', { name: /Ovarian cohort\s*IMO-003 120 —/ })).toBeVisible();
+  await expect(overview).toContainText('2 studies');
+
+  await page.getByLabel('Ask a question').fill('Compare CRP');
+  await page.getByRole('button', { name: 'Submit question' }).click();
+  await expect(page.getByText('Cases are higher.')).toBeVisible();
+  await expect(overview).toBeHidden();
+  await page.getByRole('button', { name: '+ New analysis' }).click();
+  await expect(overview).toBeVisible();
+});
+
+test('says when no studies are available', async ({ page }) => {
+  await page.route('**/api/studies', (route) => route.fulfill({ json: [] }));
+  await page.goto('/');
+  await expect(page.getByText('No studies with data are available to you yet.')).toBeVisible();
+});
+
+test('still accepts questions when the study overview fails', async ({ page }) => {
+  // Not mocked: the overview reports the proxy's error without blocking the question box.
+  await page.goto('/');
+  await expect(page.getByRole('note')).toContainText('The study overview is unavailable');
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  await expect(page.getByLabel('Ask a question')).toBeEnabled();
 });

@@ -4,7 +4,10 @@
   import QuestionBubble from '#lib/components/QuestionBubble.svelte';
   import ResultCard from '#lib/components/ResultCard.svelte';
   import Sidebar from '#lib/components/Sidebar.svelte';
+  import StudyOverview from '#lib/components/StudyOverview.svelte';
   import ToggleButton from '#lib/components/ToggleButton.svelte';
+  import type { PageProps } from './$types';
+  let { data }: PageProps = $props();
   let question = $state('');
   let conversation = $state<HTMLElement>();
   const last = $derived(analyses.active?.results.at(-1));
@@ -40,9 +43,12 @@
     >
       {#each analyses.active?.results ?? [] as result, index (index)}<ResultCard {result} />{/each}
       {#if !analyses.active && !analyses.pending}
-        <p class="m-auto text-[18px] text-body">
-          Ask a clinical question across your studies to start an analysis.
-        </p>
+        <div class="my-auto grid gap-8">
+          <p class="text-center text-[18px] text-body">
+            Ask a clinical question across your studies to start an analysis.
+          </p>
+          <StudyOverview studies={data.studies} error={data.studiesError} />
+        </div>
       {/if}
       {#if analyses.pending}
         <QuestionBubble question={analyses.pending} />
