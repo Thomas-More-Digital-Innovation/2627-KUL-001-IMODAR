@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 
 from sqlalchemy import delete, func, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 from sqlglot import exp
 
@@ -113,6 +114,28 @@ def _visible_local_concepts(warehouse: Warehouse, scope: AccessScope, studies: l
     return frozenset(visible)
 
 
+def _lock_studies(db: Session, study_ids: Iterable[str]) -> None:
+    """Serialise grant and field writes with study deletion; sorted order avoids deadlocks."""
+    for study_id in sorted(set(study_ids)):
+        db.execute(select(func.pg_advisory_xact_lock(func.hashtext("study_access"), func.hashtext(study_id))))
+
+
+def _load_levels(db: Session, studies: list[str]) -> dict[tuple[str, str], int]:
+    if not studies:
+        return {}
+    levels: dict[tuple[str, str], int] = {}
+    for row in db.scalars(select(StudyFieldLevel).where(StudyFieldLevel.study_id.in_(studies))):
+        if row.field_key.startswith("modality:"):
+            # Expand legacy comma-separated modality keys into their individual modalities.
+            keys = [modality_key(m) for m in _split_modalities(row.field_key.partition(":")[2])]
+        else:
+            keys = [row.field_key]
+        for key in keys:
+            pair = (row.study_id, key)
+            levels[pair] = max(levels.get(pair, 0), row.level)
+    return levels
+
+
 def scope_for(db: Session, user_id: int, warehouse: Warehouse) -> AccessScope:
     """Everything one user may read; administrators are unrestricted, unknown users see nothing."""
     user = db.get(User, user_id)
@@ -123,14 +146,7 @@ def scope_for(db: Session, user_id: int, warehouse: Warehouse) -> AccessScope:
     personal = grants(db, [user_id]).get(user_id, [])
     by_role = list(db.scalars(select(RoleStudyGrant.study_id).where(RoleStudyGrant.role == user.role)))
     studies = sorted(set(personal) | set(by_role))
-    levels = (
-        {
-            (row.study_id, row.field_key): row.level
-            for row in db.scalars(select(StudyFieldLevel).where(StudyFieldLevel.study_id.in_(studies)))
-        }
-        if studies
-        else {}
-    )
+    levels = _load_levels(db, studies)
     scope = build_scope(
         warehouse.schema,
         admin=False,
@@ -162,29 +178,34 @@ def update_user(db: Session, user_id: int, role: Role, status: UserStatus, acces
     return user
 
 
-def set_grants(db: Session, user_id: int, study_ids: Iterable[str], known: set[str]) -> User:
+def set_grants(db: Session, user_id: int, study_ids: Iterable[str], known: set[str] | Callable[[], set[str]]) -> User:
     user = db.scalar(select(User).where(User.id == user_id).with_for_update())
     if user is None:
         raise NotFound("User not found.")
-    wanted = set(study_ids)
-    if unknown := sorted(wanted - known):
+    wanted = sorted(set(study_ids))
+    _lock_studies(db, wanted)
+    available = known() if callable(known) else known
+    if unknown := sorted(set(wanted) - available):
         raise NotFound(f"Unknown studies: {', '.join(unknown)}.")
     db.execute(delete(StudyGrant).where(StudyGrant.user_id == user_id))
-    db.add_all(StudyGrant(user_id=user_id, study_id=study_id) for study_id in sorted(wanted))
+    db.add_all(StudyGrant(user_id=user_id, study_id=study_id) for study_id in wanted)
     db.commit()
     return user
 
 
-def set_role_grants(db: Session, role: Role, study_ids: Iterable[str], known: set[str]) -> list[str]:
+def set_role_grants(
+    db: Session, role: Role, study_ids: Iterable[str], known: set[str] | Callable[[], set[str]]
+) -> list[str]:
     if role is Role.ADMIN:
         raise Invalid("Administrators already have access to every study.")
-    wanted = set(study_ids)
-    if unknown := sorted(wanted - known):
-        raise NotFound(f"Unknown studies: {', '.join(unknown)}.")
+    ordered = sorted(set(study_ids))
     # Transaction-scoped lock serialises delete+insert even if role_levels has no row yet.
     db.execute(select(func.pg_advisory_xact_lock(func.hashtext("role_study_grants"), func.hashtext(role.value))))
+    _lock_studies(db, ordered)
+    available = known() if callable(known) else known
+    if unknown := sorted(set(ordered) - available):
+        raise NotFound(f"Unknown studies: {', '.join(unknown)}.")
     db.execute(delete(RoleStudyGrant).where(RoleStudyGrant.role == role))
-    ordered = sorted(wanted)
     db.add_all(RoleStudyGrant(role=role, study_id=study_id) for study_id in ordered)
     db.commit()
     return ordered
@@ -230,7 +251,8 @@ def study_fields(warehouse: Warehouse, study_id: str) -> list[Field]:
                 .where(exp.column(STUDY_COLUMN).eq(exp.convert(study_id)), column.is_(exp.null()).not_())
             )
             frame = warehouse.query_df(query.sql(dialect=DIALECT))
-            modalities |= {str(m) for m in frame.m}
+            for raw in frame.m:
+                modalities.update(_split_modalities(raw))
     fields += [Field(modality_key(m), "modality", m) for m in sorted(modalities)]
     return fields
 
@@ -248,9 +270,13 @@ class FieldChange:
     level: int | None
 
 
-def set_field_settings(db: Session, study_id: str, changes: list[FieldChange], known_keys: set[str]) -> None:
+def set_field_settings(
+    db: Session, study_id: str, changes: list[FieldChange], known_keys: set[str] | Callable[[], set[str]]
+) -> None:
     """Replace the required access level of each listed field; a null level falls back to the default."""
-    if unknown := sorted({c.key for c in changes} - known_keys):
+    _lock_studies(db, [study_id])
+    available = known_keys() if callable(known_keys) else known_keys
+    if unknown := sorted({c.key for c in changes} - available):
         raise NotFound(f"Unknown fields: {', '.join(unknown[:10])}.")
     if len({c.key for c in changes}) != len(changes):
         raise Invalid("A field is listed more than once.")
@@ -264,33 +290,52 @@ def set_field_settings(db: Session, study_id: str, changes: list[FieldChange], k
 
 def delete_study_access(db: Session, study_id: str) -> None:
     """Stage removal of all grants and field sensitivity rows for ``study_id``; caller commits."""
+    _lock_studies(db, [study_id])
     db.execute(delete(StudyGrant).where(StudyGrant.study_id == study_id))
     db.execute(delete(RoleStudyGrant).where(RoleStudyGrant.study_id == study_id))
     db.execute(delete(StudyFieldLevel).where(StudyFieldLevel.study_id == study_id))
 
 
-def remap_concept_levels(db: Session, moved: Mapping[int, int]) -> None:
-    """Follow renumbered or merged concepts in ``study_field_levels``; caller commits.
-
-    When two rules merge onto the same ``(study_id, concept:<new>)``, keep the stricter (higher) level.
-    """
+def copy_concept_levels(db: Session, moved: Mapping[int, int]) -> None:
+    """Copy ``concept:<old>`` rules onto ``concept:<new>`` keeping the stricter level; old rows stay. Caller commits."""
     key_map = {concept_key(old): concept_key(new) for old, new in moved.items() if old != new}
     if not key_map:
         return
-    affected_keys = set(key_map) | set(key_map.values())
     rows = list(
-        db.scalars(select(StudyFieldLevel).where(StudyFieldLevel.field_key.in_(affected_keys)).with_for_update())
+        db.scalars(
+            select(StudyFieldLevel)
+            .where(StudyFieldLevel.field_key.in_(key_map))
+            .order_by(StudyFieldLevel.id)
+            .with_for_update()
+        )
     )
     if not rows:
         return
-    merged: dict[tuple[str, str], int] = {}
+    target_levels: dict[tuple[str, str], int] = {}
     for row in rows:
-        target_key = key_map.get(row.field_key, row.field_key)
-        pair = (row.study_id, target_key)
-        merged[pair] = max(merged.get(pair, 0), row.level)
-    db.execute(delete(StudyFieldLevel).where(StudyFieldLevel.id.in_([row.id for row in rows])))
-    db.flush()
-    db.add_all(
-        StudyFieldLevel(study_id=study_id, field_key=field_key, level=level)
-        for (study_id, field_key), level in sorted(merged.items())
+        pair = (row.study_id, key_map[row.field_key])
+        target_levels[pair] = max(target_levels.get(pair, 0), row.level)
+    stmt = pg_insert(StudyFieldLevel).values(
+        [
+            {"study_id": study_id, "field_key": field_key, "level": level}
+            for (study_id, field_key), level in sorted(target_levels.items())
+        ]
     )
+    stmt = stmt.on_conflict_do_update(
+        index_elements=[StudyFieldLevel.study_id, StudyFieldLevel.field_key],
+        set_={"level": func.greatest(StudyFieldLevel.level, stmt.excluded.level)},
+    )
+    db.execute(stmt)
+    # Expire any target rows already in this session's identity map so uncommitted reads see the new level.
+    for obj in list(db.identity_map.values()):
+        if isinstance(obj, StudyFieldLevel) and (obj.study_id, obj.field_key) in target_levels:
+            db.expire(obj)
+
+
+def drop_stale_concept_levels(db: Session, moved: Mapping[int, int]) -> None:
+    """Delete ``concept:<old>`` rows that are no longer a target in ``moved``; caller commits."""
+    targets = set(moved.values())
+    stale_keys = [concept_key(old) for old in moved if old not in targets]
+    if not stale_keys:
+        return
+    db.execute(delete(StudyFieldLevel).where(StudyFieldLevel.field_key.in_(stale_keys)))

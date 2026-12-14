@@ -83,10 +83,10 @@ def run_load(load_id: int, after_write: Callable[[], bool]) -> None:
             archive.unlink(missing_ok=True)
             load.stored_name = None
         summary = report.summary()
-        # Commit migrated mappings and concept access rules alongside the load summary before after_write()
-        # reloads the new warehouse, so live queries never see renumbered concepts under stale rules.
+        # Copy concept access rules to the new IDs while keeping the old rows before after_write()
+        # swaps the warehouse, so requests hitting either warehouse version still enforce restrictions.
         remap_imports(db, report.remapped, commit=False)
-        access_service.remap_concept_levels(db, report.remapped)
+        access_service.copy_concept_levels(db, report.remapped)
         load.summary = summary
         db.commit()
         try:
@@ -94,6 +94,11 @@ def run_load(load_id: int, after_write: Callable[[], bool]) -> None:
         except Exception:
             logger.exception("Reloading after vocabulary load %s failed", load_id)
             summary["terminology_indexed"] = False
+        else:
+            # Drop the old ID rules only after the warehouse swap succeeds; if the swap fails,
+            # leaving both old and new rows in place is over-restrictive and therefore safe.
+            access_service.drop_stale_concept_levels(db, report.remapped)
+            db.commit()
         _finish(db, load, ImportStatus.SUCCEEDED, summary=dict(summary))
 
 

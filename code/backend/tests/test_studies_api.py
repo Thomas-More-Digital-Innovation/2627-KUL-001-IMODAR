@@ -248,6 +248,38 @@ def test_drafts_can_be_deleted_by_study_id(client):
     assert client.get("/api/admin/studies").json() == []
 
 
+def test_discarding_a_draft_removes_access_rules_before_id_reuse(client, session):
+    draft = create(client)
+    intern = User(email="intern@example.com", full_name="Intern", role=Role.INTERN)
+    session.add(intern)
+    session.commit()
+
+    assert client.put(f"/api/admin/users/{intern.id}/studies", json={"study_ids": ["IMO-950"]}).status_code == 200
+    assert client.put("/api/admin/role-studies/intern", json={"study_ids": ["IMO-950"]}).status_code == 200
+    session.add_all(
+        [
+            StudyGrant(user_id=intern.id, study_id="OTHER-1"),
+            RoleStudyGrant(role=Role.INTERN, study_id="OTHER-1"),
+            StudyFieldLevel(study_id="IMO-950", field_key="column:omop.person.age_years", level=4),
+            StudyFieldLevel(study_id="OTHER-1", field_key="column:omop.person.age_years", level=4),
+        ]
+    )
+    session.commit()
+
+    assert client.delete(f"/api/admin/study-imports/{draft['id']}").status_code == 204
+    session.expire_all()
+    assert list(session.scalars(select(StudyGrant.study_id))) == ["OTHER-1"]
+    assert list(session.scalars(select(RoleStudyGrant.study_id))) == ["OTHER-1"]
+    assert list(session.scalars(select(StudyFieldLevel.study_id))) == ["OTHER-1"]
+
+    recreated = create(client)
+    assert recreated["study_id"] == "IMO-950"
+    listed = {u["id"]: u for u in client.get("/api/admin/users").json()}
+    assert listed[intern.id]["study_ids"] == ["OTHER-1"]
+    assert listed[intern.id]["role_study_ids"] == ["OTHER-1"]
+    assert list(session.scalars(select(StudyFieldLevel).where(StudyFieldLevel.study_id == "IMO-950"))) == []
+
+
 class OfflineLLM:
     def chat_json(self, *args, **kwargs):
         raise RuntimeError("offline")

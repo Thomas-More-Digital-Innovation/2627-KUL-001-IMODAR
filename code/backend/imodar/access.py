@@ -25,6 +25,7 @@ CONCEPT_COLUMNS = {
     ("omop", "observation"): "observation_concept_id",
     ("omop", "condition_occurrence"): "condition_concept_id",
     ("catalog", "concept_coverage"): "concept_id",
+    ("omop", "source_to_concept_map"): "target_concept_id",
 }
 # Vocabulary tables that can hold study-created (site-local) concepts.
 VOCAB_CONCEPT_COLUMNS: dict[tuple[str, str], tuple[str, ...]] = {
@@ -32,9 +33,12 @@ VOCAB_CONCEPT_COLUMNS: dict[tuple[str, str], tuple[str, ...]] = {
     ("omop", "concept_synonym"): ("concept_id",),
     ("omop", "concept_ancestor"): ("ancestor_concept_id", "descendant_concept_id"),
     ("omop", "concept_relationship"): ("concept_id_1", "concept_id_2"),
+    ("omop", "source_to_concept_map"): ("target_concept_id",),
 }
 # Tables whose modality column aggregates multiple modalities as a comma-separated list.
 COMBINED_MODALITY_TABLES = frozenset({("catalog", "concept_coverage")})
+STUDIES_TABLE = ("catalog", "studies")
+STUDIES_MODALITIES_COLUMN = "modalities"
 
 _SQL_QUOTE_LINE = re.compile(r"^\s*LINE ")
 _CARET_LINE = re.compile(r"^\s*\^[\s^]*$")
@@ -268,10 +272,66 @@ def _vocab_filter(scope: AccessScope, cols: Mapping[str, str], concept_cols: tup
     return condition
 
 
+def _filter_modalities_expr(col: exp.Column, hidden_modalities: Iterable[str]) -> exp.Expression:
+    values = sorted(hidden_modalities)
+    split = exp.func("string_split", col.copy(), exp.convert(","))
+    m_trim = exp.to_identifier("m")
+    trimmed = exp.func("list_transform", split, exp.Lambda(this=exp.func("trim", m_trim.copy()), expressions=[m_trim]))
+    m_keep = exp.to_identifier("m")
+    keep = exp.and_(
+        exp.NEQ(this=m_keep.copy(), expression=exp.convert("")),
+        exp.not_(
+            exp.func(
+                "list_contains",
+                exp.Array(expressions=[exp.convert(v) for v in values]),
+                m_keep.copy(),
+            )
+        ),
+    )
+    filtered = exp.func("list_filter", trimmed, exp.Lambda(this=keep, expressions=[m_keep]))
+    return exp.func("array_to_string", filtered, exp.convert(", "))
+
+
+def _studies_modalities_projection(scope: AccessScope, column: str, name: str) -> exp.Expression | None:
+    studies = scope.studies or ()
+    ref = exp.column(column, quoted=True)
+    visible = [s for s in studies if name not in s.hidden_columns]
+    if not visible:
+        return None if studies else ref
+    hidden_by_study = [s for s in visible if s.hidden_modalities]
+    all_visible = len(visible) == len(studies)
+    if not hidden_by_study:
+        if all_visible:
+            return ref
+        case = exp.Case().when(_in(exp.column(STUDY_COLUMN, quoted=True), [s.study_id for s in visible]), ref)
+        return exp.alias_(case, column, quoted=True)
+
+    study_id = exp.column(STUDY_COLUMN, quoted=True)
+    case = exp.Case()
+    for study in hidden_by_study:
+        case = case.when(
+            study_id.eq(exp.convert(study.study_id)),
+            _filter_modalities_expr(ref, study.hidden_modalities),
+        )
+    if all_visible:
+        case = case.else_(ref)
+    else:
+        unfiltered_ids = [s.study_id for s in visible if not s.hidden_modalities]
+        if unfiltered_ids:
+            case = case.when(_in(study_id, unfiltered_ids), ref)
+    return exp.alias_(case, column, quoted=True)
+
+
 def _projection(scope: AccessScope, schema: str, table: str, cols: Mapping[str, str]) -> list[exp.Expression]:
     out: list[exp.Expression] = []
+    is_studies = (schema.lower(), table.lower()) == STUDIES_TABLE
     for column in cols:
         name = f"{schema}.{table}.{column}"
+        if is_studies and column.lower() == STUDIES_MODALITIES_COLUMN:
+            expr = _studies_modalities_projection(scope, column, name)
+            if expr is not None:
+                out.append(expr)
+            continue
         ref = exp.column(column, quoted=True)
         visible_in = [s.study_id for s in scope.studies or () if name not in s.hidden_columns]
         if column == STUDY_COLUMN or len(visible_in) == len(scope.studies or ()):

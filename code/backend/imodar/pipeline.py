@@ -6,7 +6,7 @@ import time
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
-from . import access
+from . import errors
 from .access import AccessScope
 from .concepts import ConceptIndex, Resolution
 from .conversation import Turn
@@ -86,12 +86,13 @@ class Pipeline:
 
         if plan.status == "failed" or plan.exec_result is None or plan.exec_result.error is not None:
             total_elapsed = (time.perf_counter() - t0) * 1000
-            if plan.clarification_message:
+            if plan.exec_result is not None and plan.exec_result.error is not None:
+                err_msg = errors.user_message(plan.exec_result.error)
+                plan.exec_result.error = err_msg
+            elif plan.guard_report is not None and not plan.guard_report.ok and plan.clarification_message:
                 err_msg = plan.clarification_message
-            elif plan.exec_result and plan.exec_result.error:
-                err_msg = access.redact(plan.exec_result.error, scope)
             else:
-                err_msg = "Planning failed"
+                err_msg = errors.user_message(plan.clarification_message)
             return PipelineResult(
                 question=question,
                 status="error",
@@ -101,7 +102,7 @@ class Pipeline:
                 sql=model_sql,
                 guard_report=plan.guard_report,
                 exec_result=plan.exec_result,
-                synthesis=f"Error executing query: {err_msg}",
+                synthesis=err_msg,
                 total_elapsed_ms=total_elapsed,
                 attempts=plan.attempts,
                 error_message=err_msg,

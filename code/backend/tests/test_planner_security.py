@@ -5,11 +5,11 @@ from types import SimpleNamespace
 import duckdb
 import pytest
 
-from imodar import access, terminology_qdrant
+from imodar import errors, terminology_qdrant
 from imodar.access import LOCAL_CONCEPT_BASE, AccessScope, StudyScope
 from imodar.api.mapping import to_response
 from imodar.concepts import ConceptHit, ConceptIndex, Resolution, ValueHit
-from imodar.engine import Warehouse
+from imodar.engine import ExecResult, Warehouse
 from imodar.guard import validate
 from imodar.pipeline import Pipeline, PipelineResult
 from imodar.planner import format_concepts_prompt
@@ -451,40 +451,102 @@ def test_timepoint_provenance_hides_hidden_concept_and_modality(full_warehouse, 
     ]
 
 
-def test_duckdb_error_is_redacted_in_retry_prompt_and_api_response(full_warehouse, monkeypatch):
-    redact_calls: list[tuple[str, AccessScope | None]] = []
-
-    def fake_redact(text: str, scope: AccessScope | None) -> str:
-        redact_calls.append((text, scope))
-        return f"[REDACTED#{len(redact_calls)}]"
-
-    monkeypatch.setattr(access, "redact", fake_redact)
-
+def test_duckdb_error_is_redacted_in_retry_prompt_and_api_response(full_warehouse, caplog):
     # Passes AST guard validation, but fails at DuckDB runtime (casting 'case' to INT).
     bad_sql = "SELECT CAST(cohort_group AS INT) AS x FROM omop.person"
     llm = RecordingLlm(bad_sql)
     pipeline = Pipeline(wh=full_warehouse, llm=llm, concept_index=StubIndex())
 
-    result = pipeline.run("Cast cohort_group", scope=SCOPED_USER)
+    with caplog.at_level("WARNING", logger="imodar.planner"):
+        result = pipeline.run("Cast cohort_group", scope=SCOPED_USER)
     response = to_response(result)
 
+    expected = errors.user_message("ConversionException: Conversion Error: ...")
     assert result.status == "error"
-    assert len(redact_calls) >= 2
-    assert all(sc is SCOPED_USER for _, sc in redact_calls)
-    assert all("ConversionException" in raw or "Could not convert" in raw for raw, _ in redact_calls)
 
-    # Attempt 2's retry prompt received the redacted error marker, never the raw DuckDB error.
+    # Attempt 2's retry prompt received only the fixed conversion message, never raw error or participant value 'case'.
     retry_feedback = llm.planner_calls[1][-1]["content"]
-    assert "[REDACTED#1]" in retry_feedback
+    assert expected in retry_feedback
     assert "ConversionException" not in retry_feedback
     assert "Could not convert" not in retry_feedback
+    assert "'case'" not in retry_feedback
 
-    # API response received the redacted error marker and unscoped model SQL.
-    last_marker = f"[REDACTED#{len(redact_calls)}]"
-    assert last_marker in (result.error_message or "")
-    assert last_marker in response.summary
-    assert "ConversionException" not in response.summary
-    assert "Could not convert" not in response.summary
+    # Client-facing fields and API response contain ONLY the fixed message and unscoped model SQL.
+    assert result.error_message == expected
+    assert result.synthesis == expected
+    assert result.exec_result is not None
+    assert result.exec_result.error == expected
+    assert response.summary == expected
+    assert response.table is None
     assert result.guard_report is not None
     assert response.audit.sql == result.guard_report.model_sql
     assert "'A'" not in response.audit.sql
+
+    # Server-side warning logged only the short class name, without SQL or participant values.
+    assert any("ConversionException" in rec.message for rec in caplog.records)
+    for rec in caplog.records:
+        assert "SELECT" not in rec.message
+        assert "'case'" not in rec.message
+
+
+def test_binder_error_retry_hint_and_fixed_api_response(full_warehouse, monkeypatch):
+    raw_binder = (
+        'BinderException: Binder Error: Referenced column "foo" not found in '
+        "/var/lib/imodar/warehouse.duckdb (see https://internal.host/db) for concept 20\n"
+        'LINE 1: SELECT "foo" FROM (SELECT * FROM omop.person WHERE "study_id" IN (\'A\'))\n'
+        "               ^^^^^"
+    )
+    monkeypatch.setattr(full_warehouse, "execute", lambda sql, **_kw: ExecResult(sql=sql, error=raw_binder))
+
+    llm = RecordingLlm("SELECT person_id FROM omop.person")
+    pipeline = Pipeline(wh=full_warehouse, llm=llm, concept_index=StubIndex())
+    result = pipeline.run("Show foo", scope=SCOPED_USER)
+    response = to_response(result)
+
+    expected = errors.user_message("BinderException: ...")
+    assert result.status == "error"
+    assert result.error_message == expected
+    assert result.synthesis == expected
+    assert response.summary == expected
+
+    for client_text in (result.error_message, result.synthesis, response.summary):
+        assert "/var/lib/imodar" not in client_text
+        assert "internal.host" not in client_text
+        assert "study_id" not in client_text
+        assert "'A'" not in client_text
+        assert str(HIDDEN_CONCEPT) not in client_text
+        assert "foo" not in client_text
+
+    # Retry prompt retains the useful Binder diagnostic while stripping paths, URLs, SQL quotes, and policy values.
+    retry_feedback = llm.planner_calls[1][-1]["content"]
+    assert 'Referenced column "foo" not found' in retry_feedback
+    assert "/var/lib/imodar" not in retry_feedback
+    assert "internal.host" not in retry_feedback
+    assert "LINE 1" not in retry_feedback
+    assert "study_id" not in retry_feedback
+    assert str(HIDDEN_CONCEPT) not in retry_feedback
+
+
+def test_to_response_sanitizes_raw_exec_error_directly():
+    raw_error = (
+        "IOException: IO Error: Cannot open file '/var/lib/imodar/secret.duckdb'\n"
+        "LINE 1: SELECT * FROM omop.person WHERE \"study_id\" IN ('A') AND concept_id = 20"
+    )
+    raw = PipelineResult(
+        question="q",
+        status="error",
+        resolutions=[],
+        plan_reasoning="r",
+        data_sources=["omop.person"],
+        sql="SELECT person_id FROM omop.person",
+        guard_report=None,
+        exec_result=ExecResult(sql="SELECT 1", error=raw_error),
+        synthesis=f"Error executing query: {raw_error}",
+        error_message=raw_error,
+        total_elapsed_ms=1.0,
+    )
+    response = to_response(raw)
+    assert response.summary == errors.user_message(raw_error)
+    assert "/var/lib/imodar" not in response.summary
+    assert "study_id" not in response.summary
+    assert "20" not in response.summary

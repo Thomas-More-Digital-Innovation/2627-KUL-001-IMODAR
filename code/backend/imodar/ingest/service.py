@@ -206,11 +206,13 @@ def reopen(db: Session, study_import: StudyImport) -> None:
 def discard(db: Session, study_import: StudyImport) -> None:
     """Delete an import that never reached the warehouse, with its uploads."""
     _editable(study_import)
+    study_id = study_import.study_id
     stored = [record.stored_name for record in study_import.files]
+    access_service.delete_study_access(db, study_id)
     db.delete(study_import)
     db.commit()
     for name in stored:
-        storage.discard(study_import.study_id, name)
+        storage.discard(study_id, name)
 
 
 def delete_study(db: Session, study_id: str) -> None:

@@ -268,6 +268,51 @@ class ConceptIndex:
             for study, row_cid, row_mod in provenance
         )
 
+    def _lookup_warehouse_concepts(self, concept_ids: list[int]) -> dict[int, tuple[str, str | None]]:
+        """Look up current names and domains from ``omop.concept`` so stale Qdrant payloads never leak."""
+        if not concept_ids:
+            return {}
+        wh = getattr(self, "wh", None)
+        if wh is None:
+            return {
+                cid: (c.concept_name, getattr(c, "domain_id", None))
+                for cid in concept_ids
+                if (c := self.concepts.get(cid)) is not None
+            }
+        has_domain = "domain_id" in wh.schema.get("omop", {}).get("concept", {})
+        columns = "concept_id, concept_name, domain_id" if has_domain else "concept_id, concept_name"
+        frame = wh.query_df(f"SELECT {columns} FROM omop.concept WHERE concept_id IN ?", [concept_ids])
+        out: dict[int, tuple[str, str | None]] = {}
+        for row in frame.itertuples():
+            name = "" if pd.isna(row.concept_name) else str(row.concept_name)
+            domain_id = None if not has_domain or pd.isna(row.domain_id) else str(row.domain_id)
+            out[int(row.concept_id)] = (name, domain_id)
+        return out
+
+    def _refresh_qdrant_hits(self, q_hits: list[dict]) -> list[dict]:
+        """Drop deleted concepts and replace Qdrant payload labels with current warehouse labels."""
+        ids = list(dict.fromkeys(int(qh["concept_id"]) for qh in q_hits if qh.get("concept_id") is not None))
+        current = self._lookup_warehouse_concepts(ids)
+        refreshed: list[dict] = []
+        for qh in q_hits:
+            if qh.get("concept_id") is None:
+                continue
+            cid = int(qh["concept_id"])
+            if cid not in current:
+                continue
+            name, domain_id = current[cid]
+            matched_on = qh["matched_on"] if qh.get("concept_name") == name else name
+            refreshed.append(
+                {
+                    **qh,
+                    "concept_id": cid,
+                    "concept_name": name,
+                    "domain_id": domain_id if domain_id is not None else qh["domain_id"],
+                    "matched_on": matched_on,
+                }
+            )
+        return refreshed
+
     def search(
         self, term: str, k: int = 3, domain: str | None = None, scope: AccessScope | None = None
     ) -> list[ConceptHit]:
@@ -308,12 +353,9 @@ class ConceptIndex:
             threshold = 0.50 if self.reranker else 0.60
             q_hits = self.qdrant_store.search_concepts(term, k=fetch_k, score_threshold=threshold)
             q_hits = [qh for qh in q_hits if local_concept_visible(qh["concept_id"], scope)]
+            q_hits = self._refresh_qdrant_hits(q_hits)
             if domain:
-                q_hits = [
-                    qh
-                    for qh in q_hits
-                    if not (self.concepts.get(qh["concept_id"]) and self.concepts[qh["concept_id"]].domain_id != domain)
-                ]
+                q_hits = [qh for qh in q_hits if qh["domain_id"] == domain]
             if self.reranker and len(q_hits) > 1:
                 docs = [f"{qh['concept_name']} ({qh['domain_id']})" for qh in q_hits]
                 ranked = self.reranker.rerank(term, docs, top_n=k)

@@ -1,12 +1,12 @@
 """Admin access-control endpoints and request scoping on Postgres with a synthetic warehouse."""
 
 from dataclasses import dataclass
-from threading import Barrier, Thread
+from threading import Barrier, Event, Thread
 
 import duckdb
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from imodar import config
@@ -22,10 +22,13 @@ from imodar.db.models import (
     RoleStudyGrant,
     StudyFieldLevel,
     StudyGrant,
+    StudyImport,
     User,
     UserStatus,
 )
 from imodar.db.session import get_session
+from imodar.ingest import service as ingest_service
+from imodar.ingest.manifest import StudyMetadata
 
 SEEDED_ROLE_LEVELS = {Role.INTERN: 1, Role.RESEARCHER: 3, Role.ADMIN: 6}
 
@@ -511,7 +514,223 @@ def test_concurrent_grant_replacements_keep_only_one_set(engine, session, users)
             cleanup_db.commit()
 
 
-def test_remap_concept_levels_handles_chains_and_merges(session):
+def test_combined_modality_fields_are_split_rejected_on_put_and_expanded_in_scope(
+    client, session, users, tmp_path, monkeypatch
+):
+    path = tmp_path / "combined_modalities.duckdb"
+    with duckdb.connect(str(path)) as con:
+        con.execute("CREATE SCHEMA catalog")
+        con.execute("CREATE SCHEMA omop")
+        con.execute(
+            "CREATE TABLE catalog.studies "
+            "(study_id VARCHAR, study_name VARCHAR, n_participants INT, modalities VARCHAR, has_data BOOLEAN)"
+        )
+        con.execute("INSERT INTO catalog.studies VALUES ('S-1', 'Study One', 2, 'clinical, luminex', true)")
+        con.execute("CREATE TABLE omop.person (person_id INT, study_id VARCHAR, age_years DOUBLE)")
+        con.execute("INSERT INTO omop.person VALUES (1, 'S-1', 45.0)")
+        con.execute(
+            "CREATE TABLE catalog.concept_coverage "
+            "(concept_id BIGINT, concept_name VARCHAR, study_id VARCHAR, modality VARCHAR)"
+        )
+        con.executemany(
+            "INSERT INTO catalog.concept_coverage VALUES (?, ?, ?, ?)",
+            [
+                (10, "CRP", "S-1", "clinical, luminex"),
+                (LOCAL_CONCEPT_BASE + 1, "Local Marker", "S-1", " proteomics ,  clinical "),
+            ],
+        )
+
+    state = WarehouseState(path)
+    monkeypatch.setattr(studies, "state", state)
+    monkeypatch.setattr(main, "state", state)
+    level4_user = User(
+        email="level4@example.com",
+        full_name="Level 4",
+        role=Role.RESEARCHER,
+        status=UserStatus.ACTIVE,
+        access_level=4,
+    )
+    session.add(level4_user)
+    session.commit()
+    try:
+        response = client.get("/api/admin/studies/S-1/fields")
+        assert response.status_code == 200, response.text
+        modality_keys = [f["key"] for f in response.json()["fields"] if f["kind"] == "modality"]
+        assert modality_keys == ["modality:clinical", "modality:luminex", "modality:proteomics"]
+
+        combined_put = client.put(
+            "/api/admin/studies/S-1/fields",
+            json={"fields": [{"key": "modality:clinical, luminex", "level": 3}]},
+        )
+        assert combined_put.status_code == 404
+
+        # Legacy stored combined modality keys expand to each component, taking the max level.
+        session.add_all(
+            [
+                StudyGrant(user_id=users.researcher.id, study_id="S-1"),
+                StudyGrant(user_id=level4_user.id, study_id="S-1"),
+                StudyFieldLevel(study_id="S-1", field_key="modality:clinical, luminex", level=4),
+                StudyFieldLevel(study_id="S-1", field_key="modality:clinical", level=2),
+                StudyFieldLevel(study_id="S-1", field_key="modality:luminex", level=5),
+            ]
+        )
+        session.commit()
+
+        warehouse = state.warehouse()
+        researcher_scope = access_service.scope_for(session, users.researcher.id, warehouse)
+        assert researcher_scope.study("S-1").hidden_modalities == frozenset({"clinical", "luminex"})
+        assert researcher_scope.allows("S-1", modality="clinical") is False
+        assert researcher_scope.allows("S-1", modality="luminex") is False
+        assert researcher_scope.allows("S-1", modality="proteomics") is True
+        assert researcher_scope.visible_local_concepts == frozenset()
+
+        level4_scope = access_service.scope_for(session, level4_user.id, warehouse)
+        assert level4_scope.study("S-1").hidden_modalities == frozenset({"luminex"})
+        assert level4_scope.allows("S-1", modality="clinical") is True
+        assert level4_scope.allows("S-1", modality="luminex") is False
+        assert level4_scope.visible_local_concepts == frozenset({LOCAL_CONCEPT_BASE + 1})
+    finally:
+        if state._warehouse is not None:
+            state._warehouse.con.close()
+
+
+def test_study_access_lock_serialises_writes_with_delete(engine, session, users, tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "DB_PATH", tmp_path / "missing.duckdb")
+
+    # 1. Verify delete_study_access holds the transaction-scoped advisory lock and blocks grant/field writes.
+    for writer_name, writer_fn in (
+        (
+            "set_grants",
+            lambda db: access_service.set_grants(db, users.intern.id, ["S-1"], {"S-1"}),
+        ),
+        (
+            "set_role_grants",
+            lambda db: access_service.set_role_grants(db, Role.INTERN, ["S-1"], {"S-1"}),
+        ),
+        (
+            "set_field_settings",
+            lambda db: access_service.set_field_settings(
+                db, "S-1", [access_service.FieldChange("modality:clinical", 3)], {"modality:clinical"}
+            ),
+        ),
+    ):
+        writer_started = Event()
+        writer_done = Event()
+        errors: list[BaseException] = []
+
+        def run_writer(fn=writer_fn, started=writer_started, done=writer_done, errs=errors):
+            try:
+                with Session(engine) as writer_db:
+                    started.set()
+                    fn(writer_db)
+            except BaseException as exc:  # pragma: no cover - surfaced by assertion below
+                errs.append(exc)
+            finally:
+                done.set()
+
+        with Session(engine) as deleter_db:
+            access_service.delete_study_access(deleter_db, "S-1")
+            with Session(engine) as probe_db:
+                assert (
+                    probe_db.scalar(
+                        select(func.pg_try_advisory_xact_lock(func.hashtext("study_access"), func.hashtext("S-1")))
+                    )
+                    is False
+                ), f"lock not held during {writer_name}"
+            thread = Thread(target=run_writer)
+            thread.start()
+            assert writer_started.wait(2)
+            assert not writer_done.wait(0.15), f"{writer_name} did not block on study_access lock"
+            deleter_db.commit()
+        thread.join(5)
+        assert writer_done.is_set() and not errors, (writer_name, errors)
+
+    # 2. Concurrent discard vs grant (with live known-studies check) never leaves a grant on a discarded draft,
+    # and reversed multi-study grant order never deadlocks.
+    try:
+        for i in range(5):
+            study_id = f"RACE-{i}"
+            with Session(engine) as setup_db:
+                draft = ingest_service.create_draft(
+                    setup_db, StudyMetadata(study_id=study_id, study_name="Race"), users.admin.id
+                )
+                draft_id = draft.id
+
+            barrier = Barrier(2)
+            race_errors: list[BaseException] = []
+
+            def discard_worker(import_id=draft_id, bar=barrier, errs=race_errors):
+                try:
+                    with Session(engine) as db:
+                        imp = ingest_service.get(db, import_id)
+                        bar.wait()
+                        ingest_service.discard(db, imp)
+                except BaseException as exc:  # pragma: no cover - surfaced by assertion below
+                    errs.append(exc)
+
+            def grant_worker(sid=study_id, bar=barrier, errs=race_errors):
+                try:
+                    with Session(engine) as db:
+                        bar.wait()
+                        try:
+                            access_service.set_grants(
+                                db,
+                                users.intern.id,
+                                [sid],
+                                lambda: set(db.scalars(select(StudyImport.study_id))),
+                            )
+                        except access_service.NotFound:
+                            db.rollback()
+                except BaseException as exc:  # pragma: no cover - surfaced by assertion below
+                    errs.append(exc)
+
+            threads = [Thread(target=discard_worker), Thread(target=grant_worker)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(5)
+            assert not race_errors, race_errors
+            with Session(engine) as check_db:
+                assert list(check_db.scalars(select(StudyGrant).where(StudyGrant.study_id == study_id))) == []
+
+        # Reversed multi-study order across distinct targets must not deadlock.
+        known = {"S-1", "S-2"}
+        barrier = Barrier(2)
+        dl_errors: list[BaseException] = []
+
+        def user_grant(order, bar=barrier, errs=dl_errors):
+            try:
+                with Session(engine) as db:
+                    bar.wait()
+                    access_service.set_grants(db, users.intern.id, order, known)
+            except BaseException as exc:  # pragma: no cover
+                errs.append(exc)
+
+        def role_grant(order, bar=barrier, errs=dl_errors):
+            try:
+                with Session(engine) as db:
+                    bar.wait()
+                    access_service.set_role_grants(db, Role.RESEARCHER, order, known)
+            except BaseException as exc:  # pragma: no cover
+                errs.append(exc)
+
+        t1 = Thread(target=user_grant, args=(["S-1", "S-2"],))
+        t2 = Thread(target=role_grant, args=(["S-2", "S-1"],))
+        t1.start()
+        t2.start()
+        t1.join(5)
+        t2.join(5)
+        assert not dl_errors, dl_errors
+    finally:
+        with Session(engine) as cleanup_db:
+            cleanup_db.execute(delete(StudyGrant))
+            cleanup_db.execute(delete(RoleStudyGrant))
+            cleanup_db.execute(delete(StudyFieldLevel))
+            cleanup_db.execute(delete(StudyImport))
+            cleanup_db.commit()
+
+
+def test_copy_and_drop_concept_levels_handle_chains_and_merges(session):
     session.add_all(
         [
             StudyFieldLevel(study_id="S-1", field_key="concept:100", level=5),
@@ -522,18 +741,62 @@ def test_remap_concept_levels_handles_chains_and_merges(session):
         ]
     )
     session.commit()
+    moved = {100: 200, 200: LOCAL_CONCEPT_BASE + 1, 300: 200}
     try:
-        # Chained move (100 -> 200 while 200 -> 2000000001) and merge (300 -> 200 in S-2 where 100 also moves to 200).
-        access_service.remap_concept_levels(session, {100: 200, 200: LOCAL_CONCEPT_BASE + 1, 300: 200})
+        # Step 1: copy_concept_levels upserts targets (max level) and keeps all old rows.
+        access_service.copy_concept_levels(session, moved)
         session.commit()
 
-        rows = {(row.study_id, row.field_key): row.level for row in session.scalars(select(StudyFieldLevel))}
-        assert rows == {
+        after_copy = {(row.study_id, row.field_key): row.level for row in session.scalars(select(StudyFieldLevel))}
+        assert after_copy == {
+            ("S-1", "concept:100"): 5,
+            ("S-1", "concept:200"): 5,
+            ("S-1", f"concept:{LOCAL_CONCEPT_BASE + 1}"): 2,
+            ("S-1", "column:omop.person.age_years"): 2,
+            ("S-2", "concept:100"): 3,
+            ("S-2", "concept:200"): 4,
+            ("S-2", "concept:300"): 4,
+        }
+
+        # Step 2: drop_stale_concept_levels removes only old ids that are not also targets.
+        access_service.drop_stale_concept_levels(session, moved)
+        session.commit()
+
+        after_drop = {(row.study_id, row.field_key): row.level for row in session.scalars(select(StudyFieldLevel))}
+        assert after_drop == {
             ("S-1", "concept:200"): 5,
             ("S-1", f"concept:{LOCAL_CONCEPT_BASE + 1}"): 2,
             ("S-1", "column:omop.person.age_years"): 2,
             ("S-2", "concept:200"): 4,
         }
+    finally:
+        session.execute(delete(StudyFieldLevel))
+        session.commit()
+
+
+def test_copy_and_drop_concept_levels_respect_caller_transaction_and_higher_existing(session):
+    session.add_all(
+        [
+            StudyFieldLevel(study_id="S-1", field_key="concept:100", level=2),
+            StudyFieldLevel(study_id="S-1", field_key="concept:200", level=5),
+        ]
+    )
+    session.commit()
+    try:
+        # copy_concept_levels does not lower a stricter existing target and does not commit.
+        access_service.copy_concept_levels(session, {100: 200, 200: 300})
+        in_tx = {(row.study_id, row.field_key): row.level for row in session.scalars(select(StudyFieldLevel))}
+        assert in_tx == {("S-1", "concept:100"): 2, ("S-1", "concept:200"): 5, ("S-1", "concept:300"): 5}
+        session.rollback()
+
+        after_rollback = {(row.study_id, row.field_key): row.level for row in session.scalars(select(StudyFieldLevel))}
+        assert after_rollback == {("S-1", "concept:100"): 2, ("S-1", "concept:200"): 5}
+
+        # drop_stale_concept_levels does not commit and ignores self-mappings.
+        access_service.drop_stale_concept_levels(session, {100: 200, 200: 200})
+        assert {row.field_key for row in session.scalars(select(StudyFieldLevel))} == {"concept:200"}
+        session.rollback()
+        assert {row.field_key for row in session.scalars(select(StudyFieldLevel))} == {"concept:100", "concept:200"}
     finally:
         session.execute(delete(StudyFieldLevel))
         session.commit()

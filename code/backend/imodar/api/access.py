@@ -118,7 +118,7 @@ def update_user(user_id: int, body: UpdateUserRequest, db: Db, admin: Admin) -> 
 def set_user_studies(user_id: int, body: StudyGrantsRequest, db: Db) -> ManagedUser:
     """Replace the studies a user may query."""
     try:
-        user = access.set_grants(db, user_id, body.study_ids, _known_studies(db))
+        user = access.set_grants(db, user_id, body.study_ids, lambda: _known_studies(db))
     except access.AccessError as error:
         db.rollback()
         raise _http(error) from None
@@ -154,7 +154,7 @@ def list_role_studies(db: Db) -> list[RoleStudies]:
 def set_role_studies(role: Role, body: StudyGrantsRequest, db: Db) -> RoleStudies:
     """Replace the studies every user with this role may query; administrators always have every study."""
     try:
-        study_ids = access.set_role_grants(db, role, body.study_ids, _known_studies(db))
+        study_ids = access.set_role_grants(db, role, body.study_ids, lambda: _known_studies(db))
     except access.AccessError as error:
         db.rollback()
         raise _http(error) from None
@@ -170,10 +170,19 @@ def get_study_fields(study_id: str, db: Db) -> StudyFieldsResponse:
 @router.put("/studies/{study_id}/fields", responses={404: {"description": "Unknown study or field"}})
 def set_study_fields(study_id: str, body: UpdateStudyFieldsRequest, db: Db) -> StudyFieldsResponse:
     """Set the required access level for the listed fields of one study."""
-    fields = _fields(db, study_id)
     changes = [access.FieldChange(f.key, f.level) for f in body.fields]
+    fields: list[access.Field] = []
+
+    def known_keys() -> set[str]:
+        nonlocal fields
+        if study_id not in _known_studies(db):
+            raise access.NotFound("Study not found.")
+        warehouse = open_warehouse()
+        fields = access.study_fields(warehouse, study_id) if warehouse is not None else []
+        return {f.key for f in fields}
+
     try:
-        access.set_field_settings(db, study_id, changes, {f.key for f in fields})
+        access.set_field_settings(db, study_id, changes, known_keys)
     except access.AccessError as error:
         db.rollback()
         raise _http(error) from None

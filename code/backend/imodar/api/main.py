@@ -56,20 +56,35 @@ def database_unavailable(_: Request, error: OperationalError) -> JSONResponse:
     return JSONResponse({"detail": "The application database is unavailable."}, 503)
 
 
-def get_warehouse() -> Warehouse:
+def get_warehouse(request: Request) -> Warehouse:
+    if (pinned := getattr(request.state, "warehouse", None)) is not None:
+        return pinned
     try:
-        return state.warehouse()
+        warehouse = state.warehouse()
     except FileNotFoundError as error:
         logger.exception("Warehouse unavailable")
         raise HTTPException(503, "The data warehouse is unavailable.") from error
+    request.state.warehouse = warehouse
+    return warehouse
 
 
-def get_pipeline(_: Annotated[Warehouse, Depends(get_warehouse)]) -> Pipeline:
+def get_pipeline() -> Pipeline:
     try:
         return state.pipeline()
+    except FileNotFoundError as error:
+        logger.exception("Warehouse unavailable")
+        raise HTTPException(503, "The data warehouse is unavailable.") from error
     except RuntimeError as error:
         logger.exception("Terminology service unavailable")
         raise HTTPException(503, "The terminology service is unavailable.") from error
+
+
+def _pinned_pipeline(request: Request, pipeline: Annotated[Pipeline, Depends(get_pipeline)]) -> Pipeline:
+    # Pin the pipeline's warehouse on the request before get_scope runs so a concurrent reload
+    # cannot pair a scope built from one warehouse version with a pipeline executing on another.
+    if (wh := getattr(pipeline, "wh", None)) is not None:
+        request.state.warehouse = wh
+    return pipeline
 
 
 def get_scope(
@@ -131,11 +146,11 @@ def list_studies(warehouse: Annotated[Warehouse, Depends(get_warehouse)], scope:
 
 @app.post(
     "/api/analyses",
-    dependencies=[Depends(require_user)],
+    dependencies=[Depends(require_user), Depends(_pinned_pipeline)],
     responses={503: {"description": "A dependency is unavailable"}},
 )
 def create_analysis(
-    request: AnalysisRequest, pipeline: Annotated[Pipeline, Depends(get_pipeline)], scope: Scope
+    request: AnalysisRequest, pipeline: Annotated[Pipeline, Depends(_pinned_pipeline)], scope: Scope
 ) -> AnalysisResponse:
     """Plan, validate, execute and summarise a question, reading it as a follow-up to ``history``."""
     question = request.question.strip()

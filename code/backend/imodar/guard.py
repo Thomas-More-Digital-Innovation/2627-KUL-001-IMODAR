@@ -16,6 +16,7 @@ from sqlglot.optimizer.qualify import qualify
 from .access import LOCAL_CONCEPT_BASE, AccessScope, Schema, apply_scope, scoped_schema
 
 DIALECT = "duckdb"
+_MAX_PROJECTION_ALIAS_LEN = 60
 
 # Statement / clause node types that must never appear anywhere in the tree.
 _FORBIDDEN_NODES = tuple(
@@ -109,6 +110,48 @@ def _concept_literals(tree: exp.Expression) -> set[int]:
             if value >= LOCAL_CONCEPT_BASE or value in (8507, 8532):
                 found.add(value)
     return found
+
+
+def _has_direct_columns_expr(proj: exp.Expression, select: exp.Select) -> bool:
+    return any(col.find_ancestor(exp.Select) is select for col in proj.find_all(exp.Columns))
+
+
+def _unique_alias(raw: str, used: set[str]) -> str:
+    text = " ".join(raw.split())
+    base = text[:_MAX_PROJECTION_ALIAS_LEN].rstrip() or "expr"
+    candidate = base
+    index = 2
+    while candidate.lower() in used:
+        suffix = f"_{index}"
+        prefix = base[: _MAX_PROJECTION_ALIAS_LEN - len(suffix)].rstrip() or "expr"
+        candidate = f"{prefix}{suffix}"
+        index += 1
+    used.add(candidate.lower())
+    return candidate
+
+
+def _alias_unnamed_projections(tree: exp.Query) -> None:
+    """Fix column labels from the model's SQL so DuckDB never names a column after scoped SQL."""
+    for select in list(tree.find_all(exp.Select)):
+        used: set[str] = set()
+        for proj in select.expressions:
+            if isinstance(proj, exp.Alias):
+                used.add(proj.alias.lower())
+            elif isinstance(proj, exp.Column) and not isinstance(proj.this, exp.Star):
+                used.add(proj.name.lower())
+        new_exprs: list[exp.Expression] = []
+        changed = False
+        for proj in select.expressions:
+            if isinstance(proj, (exp.Alias, exp.Column, exp.Star, exp.Columns)) or _has_direct_columns_expr(
+                proj, select
+            ):
+                new_exprs.append(proj)
+            else:
+                label = _unique_alias(proj.sql(dialect=DIALECT), used)
+                new_exprs.append(exp.Alias(this=proj, alias=exp.to_identifier(label, quoted=True)))
+                changed = True
+        if changed:
+            select.set("expressions", new_exprs)
 
 
 def _hidden_columns(tree: exp.Expression, schema: Schema, visible: Schema, tables: list[str]) -> list[str]:
@@ -228,6 +271,7 @@ def validate(
     rep.concept_ids = sorted(lits)
     rep.passed("concept ids", f"{len(lits)} literal concept id(s), all exist" if lits else "none used")
 
+    _alias_unnamed_projections(tree)
     rep.model_sql = tree.sql(dialect=DIALECT, pretty=True)
     # 7. access scope: last, so every earlier check judged the SQL the model wrote
     if scope is not None:

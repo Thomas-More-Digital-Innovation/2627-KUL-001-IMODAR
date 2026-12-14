@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -10,7 +11,7 @@ from typing import Any
 
 import pandas as pd
 
-from . import access, config
+from . import config, errors
 from .access import AccessScope, Schema, scoped_schema
 from .concepts import (
     ConceptHit,
@@ -26,6 +27,8 @@ from .engine import ExecResult, Warehouse
 from .guard import GuardReport, validate
 from .llm import OllamaClient
 from .schema_docs import TABLES
+
+logger = logging.getLogger(__name__)
 
 PLANNER_JSON_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -320,16 +323,25 @@ Generate a deterministic execution plan and SQL query formatted as the required 
                 messages.append({"role": "user", "content": feedback})
                 continue
 
-            # Step 3: Local Dry-run / Execution Test (always execute the scoped SQL; redact raw errors before exposing)
+            # Step 3: Local Dry-run / Execution Test (always execute the scoped SQL; never expose raw DuckDB errors)
             exec_res = self.wh.execute(guard_report.sql)
-            if exec_res.error:
-                exec_res.error = access.redact(exec_res.error, scope)
+            raw_error = exec_res.error
+            if raw_error:
+                # Log only the safe error class, never SQL or raw text that may hold participant values.
+                logger.warning(
+                    "Warehouse query failed (attempt %d/%d): %s",
+                    attempt_idx,
+                    max_attempts,
+                    errors.error_class(raw_error),
+                )
+                exec_res.error = errors.user_message(raw_error)
             attempt.exec_result = exec_res
 
-            if exec_res.error:
+            if raw_error:
+                hint = errors.retry_hint(raw_error, scope)
                 feedback = (
                     f"The SQL query passed AST syntax checks but caused a DuckDB execution error:\n"
-                    f"{exec_res.error}\n"
+                    f"{hint}\n"
                     f"Please adjust column names, types, or joins and regenerate the plan."
                 )
                 attempt.feedback_to_llm = feedback
@@ -353,11 +365,13 @@ Generate a deterministic execution plan and SQL query formatted as the required 
 
         # Exhausted attempts
         last_attempt = attempts[-1]
-        last_err = ""
-        if last_attempt.guard_report and not last_attempt.guard_report.ok:
+        if last_attempt.exec_result and last_attempt.exec_result.error:
+            clarification_message = errors.user_message(last_attempt.exec_result.error)
+        elif last_attempt.guard_report and not last_attempt.guard_report.ok:
             last_err = "; ".join(last_attempt.guard_report.errors)
-        elif last_attempt.exec_result and last_attempt.exec_result.error:
-            last_err = last_attempt.exec_result.error
+            clarification_message = f"Query generation failed after {max_attempts} attempts. Last issue: {last_err}"
+        else:
+            clarification_message = errors.user_message(None)
 
         failed_sql = (
             last_attempt.guard_report.model_sql
@@ -373,6 +387,6 @@ Generate a deterministic execution plan and SQL query formatted as the required 
             sql=failed_sql,
             guard_report=last_attempt.guard_report,
             exec_result=last_attempt.exec_result,
-            clarification_message=f"Query generation failed after {max_attempts} attempts. Last issue: {last_err}",
+            clarification_message=clarification_message,
             attempts=attempts,
         )
