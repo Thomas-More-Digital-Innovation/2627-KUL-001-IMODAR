@@ -24,6 +24,7 @@ from .contracts import (
     UpdateStudyFieldsRequest,
     UpdateUserRequest,
 )
+from .maintenance import in_service
 from .studies import open_warehouse
 
 router = APIRouter(
@@ -114,7 +115,11 @@ def update_user(user_id: int, body: UpdateUserRequest, db: Db, admin: Admin) -> 
     return _one(db, user)
 
 
-@router.put("/users/{user_id}/studies", responses={404: {"description": "Unknown user or study"}})
+@router.put(
+    "/users/{user_id}/studies",
+    dependencies=[Depends(in_service)],
+    responses={404: {"description": "Unknown user or study"}, 503: {"description": "Maintenance in progress"}},
+)
 def set_user_studies(user_id: int, body: StudyGrantsRequest, db: Db) -> ManagedUser:
     """Replace the studies a user may query."""
     try:
@@ -149,7 +154,13 @@ def list_role_studies(db: Db) -> list[RoleStudies]:
 
 
 @router.put(
-    "/role-studies/{role}", responses={404: {"description": "Unknown study"}, 422: {"description": "Admin role"}}
+    "/role-studies/{role}",
+    dependencies=[Depends(in_service)],
+    responses={
+        404: {"description": "Unknown study"},
+        422: {"description": "Admin role"},
+        503: {"description": "Maintenance in progress"},
+    },
 )
 def set_role_studies(role: Role, body: StudyGrantsRequest, db: Db) -> RoleStudies:
     """Replace the studies every user with this role may query; administrators always have every study."""
@@ -167,7 +178,11 @@ def get_study_fields(study_id: str, db: Db) -> StudyFieldsResponse:
     return _fields_response(db, study_id, _fields(db, study_id))
 
 
-@router.put("/studies/{study_id}/fields", responses={404: {"description": "Unknown study or field"}})
+@router.put(
+    "/studies/{study_id}/fields",
+    dependencies=[Depends(in_service)],
+    responses={404: {"description": "Unknown study or field"}, 503: {"description": "Maintenance in progress"}},
+)
 def set_study_fields(study_id: str, body: UpdateStudyFieldsRequest, db: Db) -> StudyFieldsResponse:
     """Set the required access level for the listed fields of one study."""
     changes = [access.FieldChange(f.key, f.level) for f in body.fields]

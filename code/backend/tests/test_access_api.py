@@ -514,10 +514,10 @@ def test_concurrent_grant_replacements_keep_only_one_set(engine, session, users)
             cleanup_db.commit()
 
 
-def test_combined_modality_fields_are_split_rejected_on_put_and_expanded_in_scope(
-    client, session, users, tmp_path, monkeypatch
+def test_modality_fields_include_metadata_trim_values_and_reject_combined_keys(
+    client, users, act_as, tmp_path, monkeypatch
 ):
-    path = tmp_path / "combined_modalities.duckdb"
+    path = tmp_path / "modality_fields.duckdb"
     with duckdb.connect(str(path)) as con:
         con.execute("CREATE SCHEMA catalog")
         con.execute("CREATE SCHEMA omop")
@@ -525,9 +525,20 @@ def test_combined_modality_fields_are_split_rejected_on_put_and_expanded_in_scop
             "CREATE TABLE catalog.studies "
             "(study_id VARCHAR, study_name VARCHAR, n_participants INT, modalities VARCHAR, has_data BOOLEAN)"
         )
-        con.execute("INSERT INTO catalog.studies VALUES ('S-1', 'Study One', 2, 'clinical, luminex', true)")
+        con.executemany(
+            "INSERT INTO catalog.studies VALUES (?, ?, ?, ?, ?)",
+            [
+                ("S-1", "Study One", 2, "clinical,  imaging , ", True),
+                ("S-2", "Study Two", 1, None, True),
+            ],
+        )
         con.execute("CREATE TABLE omop.person (person_id INT, study_id VARCHAR, age_years DOUBLE)")
-        con.execute("INSERT INTO omop.person VALUES (1, 'S-1', 45.0)")
+        con.execute("INSERT INTO omop.person VALUES (1, 'S-1', 45.0), (2, 'S-2', 35.0)")
+        con.execute(
+            "CREATE TABLE omop.measurement "
+            "(measurement_id INT, person_id INT, study_id VARCHAR, measurement_concept_id INT, modality VARCHAR)"
+        )
+        con.execute("INSERT INTO omop.measurement VALUES (1, 2, 'S-2', 10, ' imaging')")
         con.execute(
             "CREATE TABLE catalog.concept_coverage "
             "(concept_id BIGINT, concept_name VARCHAR, study_id VARCHAR, modality VARCHAR)"
@@ -543,52 +554,40 @@ def test_combined_modality_fields_are_split_rejected_on_put_and_expanded_in_scop
     state = WarehouseState(path)
     monkeypatch.setattr(studies, "state", state)
     monkeypatch.setattr(main, "state", state)
-    level4_user = User(
-        email="level4@example.com",
-        full_name="Level 4",
-        role=Role.RESEARCHER,
-        status=UserStatus.ACTIVE,
-        access_level=4,
-    )
-    session.add(level4_user)
-    session.commit()
     try:
-        response = client.get("/api/admin/studies/S-1/fields")
-        assert response.status_code == 200, response.text
-        modality_keys = [f["key"] for f in response.json()["fields"] if f["kind"] == "modality"]
-        assert modality_keys == ["modality:clinical", "modality:luminex", "modality:proteomics"]
+        # S-1 gets metadata-only 'imaging' (trimmed) plus split/trimmed coverage modalities, no combined keys.
+        s1_response = client.get("/api/admin/studies/S-1/fields")
+        assert s1_response.status_code == 200, s1_response.text
+        s1_modalities = [f["key"] for f in s1_response.json()["fields"] if f["kind"] == "modality"]
+        assert s1_modalities == ["modality:clinical", "modality:imaging", "modality:luminex", "modality:proteomics"]
+        assert all("," not in key for key in s1_modalities)
 
+        # S-2 gets padded measurement modality trimmed to 'modality:imaging'.
+        s2_response = client.get("/api/admin/studies/S-2/fields")
+        assert s2_response.status_code == 200, s2_response.text
+        s2_modalities = [f["key"] for f in s2_response.json()["fields"] if f["kind"] == "modality"]
+        assert s2_modalities == ["modality:imaging"]
+
+        # Combined modality keys remain rejected with 404.
         combined_put = client.put(
             "/api/admin/studies/S-1/fields",
             json={"fields": [{"key": "modality:clinical, luminex", "level": 3}]},
         )
         assert combined_put.status_code == 404
 
-        # Legacy stored combined modality keys expand to each component, taking the max level.
-        session.add_all(
-            [
-                StudyGrant(user_id=users.researcher.id, study_id="S-1"),
-                StudyGrant(user_id=level4_user.id, study_id="S-1"),
-                StudyFieldLevel(study_id="S-1", field_key="modality:clinical, luminex", level=4),
-                StudyFieldLevel(study_id="S-1", field_key="modality:clinical", level=2),
-                StudyFieldLevel(study_id="S-1", field_key="modality:luminex", level=5),
-            ]
+        # Metadata-only modality can be restricted and is then hidden in /api/studies.
+        assert client.put(f"/api/admin/users/{users.intern.id}/studies", json={"study_ids": ["S-1"]}).status_code == 200
+        assert (
+            client.put(
+                "/api/admin/studies/S-1/fields",
+                json={"fields": [{"key": "modality:imaging", "level": 3}]},
+            ).status_code
+            == 200
         )
-        session.commit()
-
-        warehouse = state.warehouse()
-        researcher_scope = access_service.scope_for(session, users.researcher.id, warehouse)
-        assert researcher_scope.study("S-1").hidden_modalities == frozenset({"clinical", "luminex"})
-        assert researcher_scope.allows("S-1", modality="clinical") is False
-        assert researcher_scope.allows("S-1", modality="luminex") is False
-        assert researcher_scope.allows("S-1", modality="proteomics") is True
-        assert researcher_scope.visible_local_concepts == frozenset()
-
-        level4_scope = access_service.scope_for(session, level4_user.id, warehouse)
-        assert level4_scope.study("S-1").hidden_modalities == frozenset({"luminex"})
-        assert level4_scope.allows("S-1", modality="clinical") is True
-        assert level4_scope.allows("S-1", modality="luminex") is False
-        assert level4_scope.visible_local_concepts == frozenset({LOCAL_CONCEPT_BASE + 1})
+        act_as(users.intern)
+        assert client.get("/api/studies").json() == [
+            {"study_id": "S-1", "study_name": "Study One", "n_participants": 2, "modalities": "clinical"},
+        ]
     finally:
         if state._warehouse is not None:
             state._warehouse.con.close()
@@ -730,73 +729,82 @@ def test_study_access_lock_serialises_writes_with_delete(engine, session, users,
             cleanup_db.commit()
 
 
-def test_copy_and_drop_concept_levels_handle_chains_and_merges(session):
+def test_remap_concept_levels_handles_chains_and_merges(session):
     session.add_all(
         [
             StudyFieldLevel(study_id="S-1", field_key="concept:100", level=5),
             StudyFieldLevel(study_id="S-1", field_key="concept:200", level=2),
             StudyFieldLevel(study_id="S-2", field_key="concept:100", level=3),
             StudyFieldLevel(study_id="S-2", field_key="concept:300", level=4),
+            StudyFieldLevel(study_id="S-3", field_key="concept:200", level=4),
             StudyFieldLevel(study_id="S-1", field_key="column:omop.person.age_years", level=2),
         ]
     )
     session.commit()
     moved = {100: 200, 200: LOCAL_CONCEPT_BASE + 1, 300: 200}
     try:
-        # Step 1: copy_concept_levels upserts targets (max level) and keeps all old rows.
-        access_service.copy_concept_levels(session, moved)
+        access_service.remap_concept_levels(session, moved)
         session.commit()
 
-        after_copy = {(row.study_id, row.field_key): row.level for row in session.scalars(select(StudyFieldLevel))}
-        assert after_copy == {
-            ("S-1", "concept:100"): 5,
-            ("S-1", "concept:200"): 5,
-            ("S-1", f"concept:{LOCAL_CONCEPT_BASE + 1}"): 2,
-            ("S-1", "column:omop.person.age_years"): 2,
-            ("S-2", "concept:100"): 3,
-            ("S-2", "concept:200"): 4,
-            ("S-2", "concept:300"): 4,
-        }
-
-        # Step 2: drop_stale_concept_levels removes only old ids that are not also targets.
-        access_service.drop_stale_concept_levels(session, moved)
-        session.commit()
-
-        after_drop = {(row.study_id, row.field_key): row.level for row in session.scalars(select(StudyFieldLevel))}
-        assert after_drop == {
+        after = {(row.study_id, row.field_key): row.level for row in session.scalars(select(StudyFieldLevel))}
+        assert after == {
             ("S-1", "concept:200"): 5,
             ("S-1", f"concept:{LOCAL_CONCEPT_BASE + 1}"): 2,
             ("S-1", "column:omop.person.age_years"): 2,
             ("S-2", "concept:200"): 4,
+            ("S-3", f"concept:{LOCAL_CONCEPT_BASE + 1}"): 4,
         }
     finally:
         session.execute(delete(StudyFieldLevel))
         session.commit()
 
 
-def test_copy_and_drop_concept_levels_respect_caller_transaction_and_higher_existing(session):
+def test_remap_concept_levels_respects_caller_transaction_and_existing_targets(session):
     session.add_all(
         [
             StudyFieldLevel(study_id="S-1", field_key="concept:100", level=2),
             StudyFieldLevel(study_id="S-1", field_key="concept:200", level=5),
+            StudyFieldLevel(study_id="S-2", field_key="concept:100", level=4),
+            StudyFieldLevel(study_id="S-2", field_key="concept:200", level=2),
         ]
     )
     session.commit()
     try:
-        # copy_concept_levels does not lower a stricter existing target and does not commit.
-        access_service.copy_concept_levels(session, {100: 200, 200: 300})
+        # Chain applied simultaneously: 200 moves to 300 with level 5, 100 moves to 200 with level 2; does not commit.
+        access_service.remap_concept_levels(session, {100: 200, 200: 300})
         in_tx = {(row.study_id, row.field_key): row.level for row in session.scalars(select(StudyFieldLevel))}
-        assert in_tx == {("S-1", "concept:100"): 2, ("S-1", "concept:200"): 5, ("S-1", "concept:300"): 5}
+        assert in_tx == {
+            ("S-1", "concept:200"): 2,
+            ("S-1", "concept:300"): 5,
+            ("S-2", "concept:200"): 4,
+            ("S-2", "concept:300"): 2,
+        }
         session.rollback()
 
         after_rollback = {(row.study_id, row.field_key): row.level for row in session.scalars(select(StudyFieldLevel))}
-        assert after_rollback == {("S-1", "concept:100"): 2, ("S-1", "concept:200"): 5}
+        assert after_rollback == {
+            ("S-1", "concept:100"): 2,
+            ("S-1", "concept:200"): 5,
+            ("S-2", "concept:100"): 4,
+            ("S-2", "concept:200"): 2,
+        }
 
-        # drop_stale_concept_levels does not commit and ignores self-mappings.
-        access_service.drop_stale_concept_levels(session, {100: 200, 200: 200})
-        assert {row.field_key for row in session.scalars(select(StudyFieldLevel))} == {"concept:200"}
+        # Merging into an unmoved existing target keeps the stricter level; self-mappings are ignored.
+        access_service.remap_concept_levels(session, {100: 200, 200: 200})
+        merged = {(row.study_id, row.field_key): row.level for row in session.scalars(select(StudyFieldLevel))}
+        assert merged == {("S-1", "concept:200"): 5, ("S-2", "concept:200"): 4}
         session.rollback()
-        assert {row.field_key for row in session.scalars(select(StudyFieldLevel))} == {"concept:100", "concept:200"}
+
+        # Swapping two ids exchanges their levels simultaneously.
+        access_service.remap_concept_levels(session, {100: 200, 200: 100})
+        swapped = {(row.study_id, row.field_key): row.level for row in session.scalars(select(StudyFieldLevel))}
+        assert swapped == {
+            ("S-1", "concept:100"): 5,
+            ("S-1", "concept:200"): 2,
+            ("S-2", "concept:100"): 2,
+            ("S-2", "concept:200"): 4,
+        }
+        session.rollback()
     finally:
         session.execute(delete(StudyFieldLevel))
         session.commit()

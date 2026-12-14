@@ -12,7 +12,7 @@ from typing import Any
 import pandas as pd
 
 from . import config, errors
-from .access import AccessScope, Schema, scoped_schema
+from .access import AccessScope, Schema, redact, scoped_schema
 from .concepts import (
     ConceptHit,
     ConceptIndex,
@@ -100,13 +100,15 @@ def format_schema_prompt(
     for full_name, table_info in TABLES.items():
         schema_name, tbl_name = full_name.split(".", 1)
         actual_cols = schema.get(schema_name, {}).get(tbl_name, {})
+        if not actual_cols:
+            continue
         lines.append(f"\n#### Table: `{full_name}`")
         lines.append(f"Description: {table_info.get('doc', '')}")
         lines.append("Columns:")
         for col, doc in table_info.get("columns", {}).items():
-            if actual_cols and col not in actual_cols:
+            if col not in actual_cols:
                 continue
-            dtype = actual_cols.get(col, "UNKNOWN")
+            dtype = actual_cols[col]
             vp = value_profiles.get(f"{full_name}.{col}")
             sample = f" [Allowed values: {', '.join(repr(v) for v in vp[:12])}]" if vp else ""
             lines.append(f"  - `{col}` ({dtype}): {doc}{sample}")
@@ -209,6 +211,26 @@ CRITICAL ARCHITECTURAL CONSTRAINTS:
 8. DUCKDB DIALECT:
    - DuckDB supports standard SQL, CTEs (`WITH ...`), `ROUND(...)`, `COUNT(DISTINCT ...)`, string aggregations `string_agg(...)`, and case-insensitive comparison (`ILIKE`).
 """
+
+
+def _sanitize_columns(exec_res: ExecResult, scope: AccessScope | None) -> None:
+    """Redact policy values from DuckDB result column labels while keeping labels unique."""
+    if scope is None or not scope.restricted or not exec_res.columns:
+        return
+    seen: set[str] = set()
+    labels: list[str] = []
+    for col in exec_res.columns:
+        base = redact(col, scope)
+        candidate = base
+        suffix = 2
+        while candidate in seen:
+            candidate = f"{base}_{suffix}"
+            suffix += 1
+        seen.add(candidate)
+        labels.append(candidate)
+    exec_res.columns = labels
+    if exec_res.df is not None:
+        exec_res.df.columns = labels
 
 
 class QueryPlanner:
@@ -325,6 +347,7 @@ Generate a deterministic execution plan and SQL query formatted as the required 
 
             # Step 3: Local Dry-run / Execution Test (always execute the scoped SQL; never expose raw DuckDB errors)
             exec_res = self.wh.execute(guard_report.sql)
+            _sanitize_columns(exec_res, scope)
             raw_error = exec_res.error
             if raw_error:
                 # Log only the safe error class, never SQL or raw text that may hold participant values.

@@ -233,7 +233,7 @@ class _RecordingReranker:
         return [(i, 0.9 - i * 0.1) for i in range(min(top_n, len(docs)))]
 
 
-def test_qdrant_hits_use_current_warehouse_names_and_drop_deleted_ids(reload_warehouse_path, monkeypatch):
+def test_qdrant_hits_drop_deleted_and_mismatched_names_and_keep_matching_concepts(reload_warehouse_path, monkeypatch):
     wh = Warehouse(reload_warehouse_path)
     try:
         monkeypatch.setattr(terminology_qdrant, "QdrantConceptStore", _StubQdrant)
@@ -283,14 +283,37 @@ def test_qdrant_hits_use_current_warehouse_names_and_drop_deleted_ids(reload_war
         assert "WHERE concept_id IN ?" in sql
         assert params == [[2_000_000_002, 2_000_000_001, 10]]
 
-        # Deleted concept is dropped and stale label is replaced BEFORE reranking.
+        # Deleted concept and mismatched-name (reassigned) concept are both dropped; only matching CRP survives.
+        assert reranker.seen_docs == []
+        assert [h.concept_id for h in hits] == [10]
+        assert hits[0].concept_name == "CRP"
+        assert hits[0].matched_on == "C-reactive protein"
+
+        # Case-insensitive, whitespace-trimmed matches are accepted with canonical warehouse name and domain.
+        index.qdrant_store = _StubQdrant(
+            concept_hits=[
+                {
+                    "concept_id": 2_000_000_001,
+                    "concept_name": "  current public marker  ",
+                    "domain_id": "Condition",
+                    "matched_on": "Public Marker Synonym",
+                    "score": 91.0,
+                },
+                {
+                    "concept_id": 10,
+                    "concept_name": " crp ",
+                    "domain_id": "Measurement",
+                    "matched_on": "C-reactive protein",
+                    "score": 85.0,
+                },
+            ]
+        )
+        matched_hits = index.search("some semantic mention", k=3)
         assert reranker.seen_docs == [["Current Public Marker (Measurement)", "CRP (Measurement)"]]
-        assert [h.concept_id for h in hits] == [2_000_000_001, 10]
-        assert hits[0].concept_name == "Current Public Marker"
-        assert hits[0].domain_id == "Measurement"
-        assert hits[0].matched_on == "Current Public Marker"
-        assert hits[1].concept_name == "CRP"
-        assert hits[1].matched_on == "C-reactive protein"
+        assert [(h.concept_id, h.concept_name, h.domain_id, h.matched_on) for h in matched_hits] == [
+            (2_000_000_001, "Current Public Marker", "Measurement", "Public Marker Synonym"),
+            (10, "CRP", "Measurement", "C-reactive protein"),
+        ]
 
         # Stale payload domain ('Condition') does not satisfy a domain filter once refreshed to 'Measurement'.
         assert index.search("some semantic mention", k=3, domain="Condition") == []

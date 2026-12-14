@@ -14,6 +14,7 @@ from imodar.access import (
     modality_key,
     redact,
     scoped_schema,
+    split_modalities,
 )
 
 SAMPLE_SCHEMA = {
@@ -277,3 +278,52 @@ def test_apply_scope_vocab_none_visible_leaves_vocab_unwrapped():
     tree = parse_one("SELECT * FROM omop.concept", read="duckdb")
     sql = apply_scope(tree, SAMPLE_SCHEMA, scope).sql(dialect="duckdb")
     assert sql == "SELECT * FROM omop.concept"
+
+
+@pytest.mark.parametrize(
+    "raw,expected",
+    [
+        (None, []),
+        ("", []),
+        ("   ", []),
+        (", , ", []),
+        (" imaging", ["imaging"]),
+        ("clinical ,  luminex", ["clinical", "luminex"]),
+        ("CT, , MR ", ["CT", "MR"]),
+    ],
+)
+def test_split_modalities_trims_drops_empty_and_preserves_case(raw, expected):
+    assert split_modalities(raw) == expected
+
+
+def test_allows_normalises_modality_whitespace_and_preserves_case():
+    scope = AccessScope(
+        studies=(StudyScope("A", hidden_modalities=frozenset({"imaging", "luminex"})),),
+        level=1,
+    )
+    assert not scope.allows("A", modality=" imaging")
+    assert not scope.allows("A", modality="imaging ")
+    assert not scope.allows("A", modality="clinical ,  luminex")
+    assert scope.allows("A", modality="Imaging")
+    assert scope.allows("A", modality="clinical ,  Luminex")
+    assert scope.allows("A", modality="   ")
+
+
+def test_redact_scrubs_unquoted_study_id_in_list():
+    scope = AccessScope(studies=(StudyScope("A"), StudyScope("B")), level=1)
+    text = "(SELECT count_star() FROM t WHERE (study_id IN ('A', 'B')))"
+    assert redact(text, scope) == "(SELECT count_star() FROM t WHERE (study_id IN ([hidden])))"
+
+
+def test_scoped_schema_drops_source_to_concept_map_for_restricted_scope():
+    schema = {
+        **SAMPLE_SCHEMA,
+        "omop": {
+            **SAMPLE_SCHEMA["omop"],
+            "source_to_concept_map": {"source_code": "VARCHAR", "target_concept_id": "INTEGER", "study_id": "VARCHAR"},
+        },
+    }
+    restricted = AccessScope(studies=(StudyScope("A"),), level=6)
+    assert "source_to_concept_map" not in scoped_schema(schema, restricted)["omop"]
+    assert "source_to_concept_map" in scoped_schema(schema, AccessScope.unrestricted())["omop"]
+    assert "source_to_concept_map" in scoped_schema(schema, None)["omop"]

@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 import pandas as pd
 
 from . import config
-from .access import LOCAL_CONCEPT_BASE, AccessScope
+from .access import LOCAL_CONCEPT_BASE, AccessScope, split_modalities
 from .engine import Warehouse
 from .reranker import Reranker, get_reranker
 
@@ -45,7 +45,7 @@ def coverage_allowed(
     if not scope.allows(study_id, concept=concept_id):
         return False
     if isinstance(modality, str):
-        parts = [part.strip() for part in modality.split(",") if part.strip()]
+        parts = split_modalities(modality)
         if parts:
             return all(scope.allows(study_id, concept=concept_id, modality=part) for part in parts)
     return True
@@ -290,7 +290,7 @@ class ConceptIndex:
         return out
 
     def _refresh_qdrant_hits(self, q_hits: list[dict]) -> list[dict]:
-        """Drop deleted concepts and replace Qdrant payload labels with current warehouse labels."""
+        """Drop deleted or stale concepts whose Qdrant payload name no longer matches the warehouse."""
         ids = list(dict.fromkeys(int(qh["concept_id"]) for qh in q_hits if qh.get("concept_id") is not None))
         current = self._lookup_warehouse_concepts(ids)
         refreshed: list[dict] = []
@@ -301,14 +301,19 @@ class ConceptIndex:
             if cid not in current:
                 continue
             name, domain_id = current[cid]
-            matched_on = qh["matched_on"] if qh.get("concept_name") == name else name
+            payload_name = qh.get("concept_name")
+            if (
+                not isinstance(payload_name, str)
+                or not name.strip()
+                or payload_name.strip().casefold() != name.strip().casefold()
+            ):
+                continue
             refreshed.append(
                 {
                     **qh,
                     "concept_id": cid,
                     "concept_name": name,
                     "domain_id": domain_id if domain_id is not None else qh["domain_id"],
-                    "matched_on": matched_on,
                 }
             )
         return refreshed

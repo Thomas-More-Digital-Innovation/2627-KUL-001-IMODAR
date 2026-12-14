@@ -21,6 +21,7 @@ from .access import router as access_router
 from .auth import CurrentPrincipal, require_user
 from .auth import router as auth_router
 from .contracts import AnalysisRequest, AnalysisResponse, HealthResponse, Study
+from .maintenance import in_service
 from .mapping import to_response, to_turns
 from .mappings import router as mappings_router
 from .studies import router as studies_router
@@ -115,7 +116,9 @@ def _visible_modalities(scope: AccessScope, study_id: str, raw: str) -> str:
 
 
 @app.get(
-    "/api/studies", dependencies=[Depends(require_user)], responses={503: {"description": "Warehouse unavailable"}}
+    "/api/studies",
+    dependencies=[Depends(require_user), Depends(in_service)],
+    responses={503: {"description": "Warehouse unavailable"}},
 )
 def list_studies(warehouse: Annotated[Warehouse, Depends(get_warehouse)], scope: Scope) -> list[Study]:
     """List the studies that contain queryable data."""
@@ -146,7 +149,7 @@ def list_studies(warehouse: Annotated[Warehouse, Depends(get_warehouse)], scope:
 
 @app.post(
     "/api/analyses",
-    dependencies=[Depends(require_user), Depends(_pinned_pipeline)],
+    dependencies=[Depends(require_user), Depends(in_service), Depends(_pinned_pipeline)],
     responses={503: {"description": "A dependency is unavailable"}},
 )
 def create_analysis(

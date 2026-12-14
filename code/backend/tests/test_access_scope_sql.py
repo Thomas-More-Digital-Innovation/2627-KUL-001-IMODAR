@@ -787,3 +787,87 @@ def test_exploit_queries_targeting_hidden_columns_or_root_pivot_are_rejected(wh,
         assert "1980-01-15" not in scrubbed
     else:
         assert rep.errors
+
+
+def test_trimmed_modality_normalisation_in_single_and_list_sql_columns(tmp_path):
+    path = tmp_path / "modality_norm.duckdb"
+    create_empty(path)
+    con = duckdb.connect(str(path))
+    try:
+        con.execute(
+            """
+            INSERT INTO omop.concept VALUES
+                (10, 'Marker 10', 'Measurement', 'LOINC', 'Lab Test', 'S', 'L-10'),
+                (20, 'Marker 20', 'Measurement', 'LOINC', 'Lab Test', 'S', 'L-20')
+            """
+        )
+        con.execute(
+            """
+            INSERT INTO omop.measurement (
+                measurement_id, person_id, study_id, measurement_concept_id, modality, value_as_number
+            ) VALUES
+                (1, 1, 'A', 10, ' imaging', 1.0),
+                (2, 1, 'A', 10, 'imaging ', 2.0),
+                (3, 1, 'A', 10, 'Imaging', 3.0),
+                (4, 1, 'A', 10, 'clinical', 4.0),
+                (5, 1, 'A', 10, NULL, 5.0)
+            """
+        )
+        con.execute(
+            """
+            INSERT INTO imaging.radiology_series (series_uid, study_uid, person_id, study_id, modality) VALUES
+                ('s1', 'st1', 1, 'A', ' imaging'),
+                ('s2', 'st1', 1, 'A', 'CT')
+            """
+        )
+        con.execute(
+            """
+            INSERT INTO catalog.concept_coverage (concept_id, concept_name, study_id, source_table, modality) VALUES
+                (10, 'Marker 10', 'A', 'measurement', 'clinical ,  luminex'),
+                (20, 'Marker 20', 'A', 'measurement', ' imaging'),
+                (10, 'Marker 10', 'A', 'measurement', 'clinical ,  Luminex'),
+                (20, 'Marker 20', 'A', 'measurement', 'clinical')
+            """
+        )
+        con.execute(
+            """
+            INSERT INTO catalog.studies (study_id, study_name, modalities, has_data) VALUES
+                ('A', 'Study A', 'clinical ,  luminex,  imaging', TRUE)
+            """
+        )
+    finally:
+        con.close()
+
+    opened = Warehouse(path)
+    try:
+        scope = build_scope(
+            opened.schema,
+            admin=False,
+            effective_level=1,
+            study_ids=["A"],
+            levels={("A", "modality:imaging"): 3, ("A", "modality:luminex"): 3},
+        )
+        _, meas = _run(opened, "SELECT measurement_id, modality FROM omop.measurement ORDER BY measurement_id", scope)
+        assert meas["measurement_id"].tolist() == [3, 4, 5]
+
+        _, rad = _run(opened, "SELECT modality FROM imaging.radiology_series ORDER BY modality", scope)
+        assert rad["modality"].tolist() == ["CT"]
+
+        _, cov = _run(
+            opened, "SELECT concept_id, modality FROM catalog.concept_coverage ORDER BY concept_id, modality", scope
+        )
+        assert list(cov.itertuples(index=False, name=None)) == [
+            (10, "clinical ,  Luminex"),
+            (20, "clinical"),
+        ]
+
+        _, studies = _run(opened, "SELECT modalities FROM catalog.studies", scope)
+        assert studies["modalities"].tolist() == ["clinical"]
+
+        profile = opened.value_profile(scope=scope)
+        assert profile["omop.measurement.modality"] == ["Imaging", "clinical"]
+        assert profile["imaging.radiology_series.modality"] == ["CT"]
+        assert profile["catalog.concept_coverage.modality"] == ["clinical", "clinical ,  Luminex"]
+        assert profile["catalog.studies.modalities"] == ["clinical"]
+    finally:
+        opened.con.close()

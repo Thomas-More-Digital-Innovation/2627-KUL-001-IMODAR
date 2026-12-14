@@ -6,12 +6,14 @@ import copy
 import logging
 from collections.abc import Callable
 from datetime import UTC, datetime
-from typing import BinaryIO
+from typing import Any, BinaryIO
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .. import config
+from ..api import maintenance as maintenance_gate
+from ..api import warehouse_state
 from ..auth import access_service
 from ..db.models import ImportStatus, StudyImport, StudyImportFile
 from ..db.session import get_engine
@@ -157,8 +159,26 @@ def _summary(parsed: ParsedStudy) -> dict:
     }
 
 
-def run(import_id: int, after_write: Callable[[], bool]) -> None:
-    """Run a queued import; ``after_write`` reloads the warehouse and reports whether the index was rebuilt."""
+def run_reindex(reindex: Callable[[Any], bool] | None, reloaded: Any, label: str) -> bool:
+    """Run an optional post-swap reindex callback outside the maintenance gate."""
+    if reindex is None:
+        return bool(reloaded)
+    if not reloaded:
+        return False
+    try:
+        return reindex(reloaded)
+    except Exception:
+        logger.exception("Reindexing after %s failed", label)
+        return False
+
+
+def run(
+    import_id: int,
+    after_write: Callable[[], Any],
+    *,
+    reindex: Callable[[Any], bool] | None = None,
+) -> None:
+    """Run a queued import; ``after_write`` swaps the warehouse and optional ``reindex`` runs afterwards."""
     with Session(get_engine()) as db:
         study_import = get(db, import_id)
         if study_import.status is not ImportStatus.QUEUED:
@@ -167,21 +187,27 @@ def run(import_id: int, after_write: Callable[[], bool]) -> None:
         db.commit()
         try:
             parsed = dry_run(study_import)
-            write_study(parsed, config.DB_PATH)
+            with maintenance_gate.maintenance.exclusive():
+                write_study(parsed, config.DB_PATH)
+                summary = _summary(parsed)
+                study_import.summary = summary
+                db.commit()
+                try:
+                    reloaded = after_write()
+                except Exception:
+                    logger.exception("Reloading after import %s failed", import_id)
+                    reloaded = False
         except IngestError as error:
+            db.rollback()
             _finish(db, study_import, ImportStatus.FAILED, error=str(error)[:2000])
             return
         except Exception:
             logger.exception("Study import %s failed", import_id)
+            db.rollback()
             _finish(db, study_import, ImportStatus.FAILED, error="The import failed unexpectedly; nothing was changed.")
             return
-        summary = _summary(parsed)
-        try:
-            summary["terminology_indexed"] = after_write()
-        except Exception:
-            logger.exception("Reloading after import %s failed", import_id)
-            summary["terminology_indexed"] = False
-        _finish(db, study_import, ImportStatus.SUCCEEDED, summary=summary)
+        summary["terminology_indexed"] = run_reindex(reindex, reloaded, f"import {import_id}")
+        _finish(db, study_import, ImportStatus.SUCCEEDED, summary=dict(summary))
 
 
 def _finish(db: Session, study_import: StudyImport, status: ImportStatus, **fields) -> None:
@@ -217,22 +243,25 @@ def discard(db: Session, study_import: StudyImport) -> None:
 
 def delete_study(db: Session, study_id: str) -> None:
     """Remove a study from the warehouse, with its import and uploaded files; the ID can then be imported again."""
-    study_import = db.scalar(select(StudyImport).where(StudyImport.study_id == study_id))
-    in_warehouse = study_id in warehouse_study_ids()
-    if study_import is None and not in_warehouse:
-        raise NotFound(f"Study {study_id} not found.")
-    if study_import is not None and study_import.status in (ImportStatus.QUEUED, ImportStatus.RUNNING):
-        raise Conflict(f"Study {study_id} is being imported; wait for it to finish.")
-    if in_warehouse:
-        created = (study_import.summary or {}).get("created_concepts", []) if study_import else []
-        removed = delete_from_warehouse(study_id, config.DB_PATH, created)
-    else:
-        removed = []
-    if study_import is not None:
-        db.delete(study_import)
-    access_service.delete_study_access(db, study_id)
-    remap_imports(db, dict.fromkeys(removed), commit=False)
-    db.commit()
+    with maintenance_gate.maintenance.exclusive():
+        study_import = db.scalar(select(StudyImport).where(StudyImport.study_id == study_id))
+        in_warehouse = study_id in warehouse_study_ids()
+        if study_import is None and not in_warehouse:
+            raise NotFound(f"Study {study_id} not found.")
+        if study_import is not None and study_import.status in (ImportStatus.QUEUED, ImportStatus.RUNNING):
+            raise Conflict(f"Study {study_id} is being imported; wait for it to finish.")
+        if in_warehouse:
+            created = (study_import.summary or {}).get("created_concepts", []) if study_import else []
+            removed = delete_from_warehouse(study_id, config.DB_PATH, created)
+        else:
+            removed = []
+        if study_import is not None:
+            db.delete(study_import)
+        access_service.delete_study_access(db, study_id)
+        remap_imports(db, dict.fromkeys(removed), commit=False)
+        db.commit()
+        if in_warehouse:
+            warehouse_state.state.reload()
     storage.discard_study(study_id)
 
 

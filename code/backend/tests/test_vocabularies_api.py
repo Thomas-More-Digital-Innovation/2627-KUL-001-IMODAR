@@ -1,11 +1,14 @@
 """Vocabulary upload endpoints, reusing the import API fixtures and the miniature Athena download."""
 
+from contextlib import contextmanager
+
 import duckdb
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from imodar import config
 from imodar.api import studies
+from imodar.api.maintenance import maintenance
 from imodar.auth import access_service
 from imodar.db.models import ImportStatus, StudyFieldLevel, VocabularyLoad
 from imodar.db.session import get_engine
@@ -60,7 +63,7 @@ def test_drafts_follow_concepts_that_move(client, archive):  # noqa: F811
     assert moved["manifest"]["files"][0]["options"]["columns"]["Score"]["concept_id"] == 2_000_000_001
 
 
-def test_study_field_levels_follow_remapped_concepts_before_reload(client, session, archive, monkeypatch):  # noqa: F811
+def test_study_field_levels_are_remapped_and_committed_before_reload(client, session, archive, monkeypatch):  # noqa: F811
     with duckdb.connect(str(config.DB_PATH)) as con:
         con.execute(
             "INSERT INTO omop.concept VALUES (30000001, 'PoC disease', 'Condition', 'MONDO', 'Disease', 'S', 'M1')"
@@ -87,16 +90,13 @@ def test_study_field_levels_follow_remapped_concepts_before_reload(client, sessi
     response = send(client, archive)
     assert response.status_code == 202, response.text
 
-    # Before the warehouse swap, both old and new IDs must be restricted so requests on either version stay safe.
-    assert seen_before_reload == [{"concept:30000001": 4, "concept:2000000001": 4, "column:omop.person.age_years": 2}]
+    expected = {"concept:2000000001": 4, "column:omop.person.age_years": 2}
+    assert seen_before_reload == [expected]
     session.expire_all()
-    assert {row.field_key: row.level for row in session.scalars(select(StudyFieldLevel))} == {
-        "concept:2000000001": 4,
-        "column:omop.person.age_years": 2,
-    }
+    assert {row.field_key: row.level for row in session.scalars(select(StudyFieldLevel))} == expected
 
 
-def test_run_load_copies_commits_swaps_drops_and_commits_in_order(session, tmp_path, monkeypatch):
+def test_run_load_remaps_commits_and_swaps_inside_exclusive_then_reindexes_outside(session, tmp_path, monkeypatch):
     monkeypatch.setattr(config, "VOCABULARY_DIR", tmp_path)
     (tmp_path / "vocab.zip").write_bytes(b"zip")
     load = VocabularyLoad(file_name="vocab.zip", stored_name="vocab.zip", size_bytes=3)
@@ -108,14 +108,29 @@ def test_run_load_copies_commits_swaps_drops_and_commits_in_order(session, tmp_p
         vocabularies={"SNOMED": "v1"}, concepts=1, relationships=0, ancestors=0, remapped={10: 20}
     )
 
-    monkeypatch.setattr(vocabulary_service, "ensure_warehouse", lambda: None)
-    monkeypatch.setattr(vocabulary_service, "load_vocabularies", lambda _a, _p: report)
+    real_exclusive = maintenance.exclusive
+
+    @contextmanager
+    def tracking_exclusive():
+        events.append("exclusive:enter")
+        with real_exclusive():
+            try:
+                yield
+            finally:
+                events.append("exclusive:exit")
+
+    monkeypatch.setattr(maintenance, "exclusive", tracking_exclusive)
+    monkeypatch.setattr(vocabulary_service, "ensure_warehouse", lambda: events.append("ensure"))
     monkeypatch.setattr(
-        vocabulary_service, "remap_imports", lambda _db, moved, commit=True: events.append(f"remap:{commit}")
+        vocabulary_service,
+        "load_vocabularies",
+        lambda _a, _p: (events.append("load"), report)[1],
     )
-    monkeypatch.setattr(access_service, "copy_concept_levels", lambda _db, moved: events.append(f"copy:{dict(moved)}"))
     monkeypatch.setattr(
-        access_service, "drop_stale_concept_levels", lambda _db, moved: events.append(f"drop:{dict(moved)}")
+        vocabulary_service, "remap_imports", lambda _db, moved, commit=True: events.append(f"remap_imports:{commit}")
+    )
+    monkeypatch.setattr(
+        access_service, "remap_concept_levels", lambda _db, moved: events.append(f"remap_levels:{dict(moved)}")
     )
 
     real_commit = Session.commit
@@ -126,70 +141,77 @@ def test_run_load_copies_commits_swaps_drops_and_commits_in_order(session, tmp_p
 
     monkeypatch.setattr(Session, "commit", tracking_commit)
 
-    def after_write() -> bool:
+    reloaded_marker = object()
+
+    def after_write():
         events.append("swap")
+        return reloaded_marker
+
+    def reindex(wh) -> bool:
+        assert wh is reloaded_marker
+        events.append("reindex")
         return True
 
     try:
-        vocabulary_service.run_load(load.id, after_write)
+        vocabulary_service.run_load(load.id, after_write, reindex=reindex)
 
-        # First commit marks RUNNING; then copy -> commit -> swap -> drop -> commit -> final SUCCEEDED commit.
         assert events == [
             "commit",
-            "remap:False",
-            "copy:{10: 20}",
+            "exclusive:enter",
+            "ensure",
+            "load",
+            "remap_imports:False",
+            "remap_levels:{10: 20}",
             "commit",
             "swap",
-            "drop:{10: 20}",
-            "commit",
+            "exclusive:exit",
+            "reindex",
             "commit",
         ]
+        session.expire_all()
+        finished = session.get(VocabularyLoad, load.id)
+        assert finished is not None
+        assert finished.status is ImportStatus.SUCCEEDED
+        assert finished.summary["terminology_indexed"] is True
     finally:
         monkeypatch.setattr(Session, "commit", real_commit)
         session.execute(delete(VocabularyLoad).where(VocabularyLoad.id == load.id))
         session.commit()
 
 
-def test_run_load_keeps_old_concept_levels_when_swap_fails(session, tmp_path, monkeypatch):
+def test_run_load_records_unindexed_when_swap_fails(session, tmp_path, monkeypatch):
     monkeypatch.setattr(config, "VOCABULARY_DIR", tmp_path)
     (tmp_path / "vocab.zip").write_bytes(b"zip")
-    session.add(StudyFieldLevel(study_id="IMO-950", field_key="concept:30000001", level=4))
     load = VocabularyLoad(file_name="vocab.zip", stored_name="vocab.zip", size_bytes=3)
     session.add(load)
     session.commit()
 
-    report = VocabularyReport(
-        vocabularies={"SNOMED": "v1"}, concepts=1, relationships=0, ancestors=0, remapped={30000001: 2_000_000_001}
-    )
-    dropped = False
+    report = VocabularyReport(vocabularies={"SNOMED": "v1"}, concepts=1, relationships=0, ancestors=0, remapped={})
+    reindexed = False
 
-    def record_drop(_db, _moved):
-        nonlocal dropped
-        dropped = True
+    def record_reindex(_wh) -> bool:
+        nonlocal reindexed
+        reindexed = True
+        return True
 
     monkeypatch.setattr(vocabulary_service, "ensure_warehouse", lambda: None)
     monkeypatch.setattr(vocabulary_service, "load_vocabularies", lambda _a, _p: report)
     monkeypatch.setattr(vocabulary_service, "remap_imports", lambda _db, _moved, commit=True: None)
-    monkeypatch.setattr(access_service, "drop_stale_concept_levels", record_drop)
+    monkeypatch.setattr(access_service, "remap_concept_levels", lambda _db, _moved: None)
 
-    def failing_swap() -> bool:
+    def failing_swap():
         raise OSError("warehouse file unreadable")
 
     try:
-        vocabulary_service.run_load(load.id, failing_swap)
+        vocabulary_service.run_load(load.id, failing_swap, reindex=record_reindex)
 
-        assert dropped is False
+        assert reindexed is False
         session.expire_all()
-        assert {row.field_key: row.level for row in session.scalars(select(StudyFieldLevel))} == {
-            "concept:30000001": 4,
-            "concept:2000000001": 4,
-        }
         finished = session.get(VocabularyLoad, load.id)
         assert finished is not None
         assert finished.status is ImportStatus.SUCCEEDED
         assert finished.summary["terminology_indexed"] is False
     finally:
-        session.execute(delete(StudyFieldLevel))
         session.execute(delete(VocabularyLoad).where(VocabularyLoad.id == load.id))
         session.commit()
 

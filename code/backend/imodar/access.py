@@ -25,7 +25,6 @@ CONCEPT_COLUMNS = {
     ("omop", "observation"): "observation_concept_id",
     ("omop", "condition_occurrence"): "condition_concept_id",
     ("catalog", "concept_coverage"): "concept_id",
-    ("omop", "source_to_concept_map"): "target_concept_id",
 }
 # Vocabulary tables that can hold study-created (site-local) concepts.
 VOCAB_CONCEPT_COLUMNS: dict[tuple[str, str], tuple[str, ...]] = {
@@ -33,8 +32,9 @@ VOCAB_CONCEPT_COLUMNS: dict[tuple[str, str], tuple[str, ...]] = {
     ("omop", "concept_synonym"): ("concept_id",),
     ("omop", "concept_ancestor"): ("ancestor_concept_id", "descendant_concept_id"),
     ("omop", "concept_relationship"): ("concept_id_1", "concept_id_2"),
-    ("omop", "source_to_concept_map"): ("target_concept_id",),
 }
+# Tables that cannot be policed per row and are therefore only visible to administrators.
+ADMIN_ONLY_TABLES = frozenset({("omop", "source_to_concept_map")})
 # Tables whose modality column aggregates multiple modalities as a comma-separated list.
 COMBINED_MODALITY_TABLES = frozenset({("catalog", "concept_coverage")})
 STUDIES_TABLE = ("catalog", "studies")
@@ -43,7 +43,7 @@ STUDIES_MODALITIES_COLUMN = "modalities"
 _SQL_QUOTE_LINE = re.compile(r"^\s*LINE ")
 _CARET_LINE = re.compile(r"^\s*\^[\s^]*$")
 _STUDY_IN_LIST = re.compile(
-    r'("study_id"\s+IN\s*\()((?:\'(?:[^\']|\'\')*\'|[^\')])+?)(\))',
+    r'((?:"study_id"|\bstudy_id\b)\s+IN\s*\()((?:\'(?:[^\']|\'\')*\'|[^\')])+?)(\))',
     re.IGNORECASE,
 )
 # Columns that identify a participant, sample or scan in the source files or in DICOM.
@@ -64,6 +64,13 @@ def concept_key(concept_id: int) -> str:
 
 def modality_key(name: str) -> str:
     return f"modality:{name}"
+
+
+def split_modalities(value: str | None) -> list[str]:
+    """Split a raw single or comma-separated modality string into trimmed, non-empty names."""
+    if not value:
+        return []
+    return [part for item in value.split(",") if (part := item.strip())]
 
 
 def default_level(field_key: str) -> int:
@@ -138,13 +145,18 @@ class AccessScope:
         return not (
             (column is not None and column in study.hidden_columns)
             or (concept is not None and concept in study.hidden_concepts)
-            or (modality is not None and any(part.strip() in study.hidden_modalities for part in modality.split(",")))
+            or (modality is not None and any(part in study.hidden_modalities for part in split_modalities(modality)))
         )
 
 
 def study_tables(schema: Schema) -> list[tuple[str, str]]:
-    """Tables holding study data, i.e. those with a study_id column."""
-    return [(s, t) for s, ts in schema.items() for t, cols in ts.items() if STUDY_COLUMN in cols]
+    """Tables holding study data, i.e. those with a study_id column (excluding admin-only tables)."""
+    return [
+        (s, t)
+        for s, ts in schema.items()
+        for t, cols in ts.items()
+        if STUDY_COLUMN in cols and (s.lower(), t.lower()) not in ADMIN_ONLY_TABLES
+    ]
 
 
 def build_scope(
@@ -199,6 +211,8 @@ def scoped_schema(schema: Schema, scope: AccessScope | None) -> Schema:
     out: Schema = {}
     for s, ts in schema.items():
         for t, cols in ts.items():
+            if (s.lower(), t.lower()) in ADMIN_ONLY_TABLES:
+                continue
             if STUDY_COLUMN in cols:
                 kept = {c: ty for c, ty in cols.items() if c == STUDY_COLUMN or _visible_somewhere(scope, s, t, c)}
             else:
@@ -220,15 +234,19 @@ def _in(column: exp.Expression, values: Iterable[str | int]) -> exp.Expression:
     return exp.In(this=column.copy(), expressions=literals) if literals else exp.false()
 
 
+def _trimmed_modality_list(col: exp.Expression) -> exp.Expression:
+    split = exp.func("string_split", col.copy(), exp.convert(","))
+    item = exp.to_identifier("m")
+    return exp.func("list_transform", split, exp.Lambda(this=exp.func("trim", item.copy()), expressions=[item]))
+
+
 def _modality_hidden_expr(schema: str, table: str, hidden_modalities: Iterable[str]) -> exp.Expression:
     col = exp.column(MODALITY_COLUMN, quoted=True)
     values = sorted(hidden_modalities)
     if (schema.lower(), table.lower()) in COMBINED_MODALITY_TABLES:
-        split = exp.func("string_split", col, exp.convert(","))
-        item = exp.to_identifier("m")
-        trimmed = exp.func("list_transform", split, exp.Lambda(this=exp.func("trim", item.copy()), expressions=[item]))
+        trimmed = _trimmed_modality_list(col)
         return exp.func("list_has_any", trimmed, exp.Array(expressions=[exp.convert(v) for v in values]))
-    return _in(col, values)
+    return _in(exp.func("trim", col), values)
 
 
 def _row_filter(scope: AccessScope, schema: str, table: str, cols: Mapping[str, str]) -> exp.Expression:
@@ -274,9 +292,7 @@ def _vocab_filter(scope: AccessScope, cols: Mapping[str, str], concept_cols: tup
 
 def _filter_modalities_expr(col: exp.Column, hidden_modalities: Iterable[str]) -> exp.Expression:
     values = sorted(hidden_modalities)
-    split = exp.func("string_split", col.copy(), exp.convert(","))
-    m_trim = exp.to_identifier("m")
-    trimmed = exp.func("list_transform", split, exp.Lambda(this=exp.func("trim", m_trim.copy()), expressions=[m_trim]))
+    trimmed = _trimmed_modality_list(col)
     m_keep = exp.to_identifier("m")
     keep = exp.and_(
         exp.NEQ(this=m_keep.copy(), expression=exp.convert("")),
@@ -418,6 +434,8 @@ def apply_scope(tree: exp.Query, schema: Schema, scope: AccessScope | None) -> e
         if key is None:
             continue
         canonical_db, canonical_name = key
+        if (canonical_db.lower(), canonical_name.lower()) in ADMIN_ONLY_TABLES:
+            raise ValueError(f"table '{canonical_db}.{canonical_name}' requires administrator access")
         all_cols = schema[canonical_db][canonical_name]
         has_study = STUDY_COLUMN in all_cols
         vocab_cols = VOCAB_CONCEPT_COLUMNS.get((canonical_db.lower(), canonical_name.lower()))
@@ -445,7 +463,7 @@ def redact(text: str, scope: AccessScope | None) -> str:
     - Hidden modality names across granted studies are replaced with ``[hidden]`` as whole words
       (case-insensitive).
     - Hidden concept ids across granted studies are replaced with ``[hidden]`` as whole-number tokens.
-    - The IN-list contents inserted after ``"study_id" IN (`` are replaced with ``[hidden]``.
+    - The IN-list contents inserted after ``study_id IN (`` (quoted or unquoted) are replaced with ``[hidden]``.
 
     Defence-in-depth scrub for errors and logs; never a substitute for returning ``GuardReport.model_sql``
     instead of scoped SQL or for enforcing ``apply_scope``.

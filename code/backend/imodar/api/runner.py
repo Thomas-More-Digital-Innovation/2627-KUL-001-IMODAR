@@ -27,13 +27,12 @@ def _reindex(warehouse: Warehouse) -> bool:
     return True
 
 
-def _refresh_after_write() -> bool:
-    return _reindex(state.reload())
+def _reload() -> Warehouse:
+    return state.reload()
 
 
-def _refresh_after_vocabulary() -> bool:
+def _reindex_vocabulary(warehouse: Warehouse) -> bool:
     """Also re-embed the concepts mappings are suggested from; this is the slow part of a load."""
-    warehouse = state.reload()
     indexed = _reindex(warehouse)
     try:
         build_candidate_index(warehouse)
@@ -50,10 +49,10 @@ class ImportRunner:
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="warehouse-writer")
 
     def submit(self, import_id: int) -> None:
-        self._executor.submit(service.run, import_id, _refresh_after_write)
+        self._executor.submit(service.run, import_id, _reload, reindex=_reindex)
 
     def load_vocabulary(self, load_id: int) -> None:
-        self._executor.submit(vocabulary_service.run_load, load_id, _refresh_after_vocabulary)
+        self._executor.submit(vocabulary_service.run_load, load_id, _reload, reindex=_reindex_vocabulary)
 
     def reindex(self, warehouse: Warehouse) -> None:
         """Rebuild the search index off the request thread; embedding every concept takes minutes."""

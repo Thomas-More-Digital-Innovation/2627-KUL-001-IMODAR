@@ -6,7 +6,6 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 
 from sqlalchemy import delete, func, select
-from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 from sqlglot import exp
 
@@ -20,6 +19,7 @@ from ..access import (
     column_key,
     concept_key,
     modality_key,
+    split_modalities,
     study_tables,
 )
 from ..db.models import (
@@ -91,12 +91,6 @@ def role_grants(db: Session) -> dict[Role, list[str]]:
     return out
 
 
-def _split_modalities(raw: object) -> list[str]:
-    if not isinstance(raw, str):
-        return []
-    return [part for item in raw.split(",") if (part := item.strip())]
-
-
 def _visible_local_concepts(warehouse: Warehouse, scope: AccessScope, studies: list[str]) -> frozenset[int]:
     if not studies or "concept_coverage" not in warehouse.schema.get("catalog", {}):
         return frozenset()
@@ -108,7 +102,8 @@ def _visible_local_concepts(warehouse: Warehouse, scope: AccessScope, studies: l
     for row in frame.itertuples():
         concept_id, study_id = int(row.concept_id), str(row.study_id)
         if scope.allows(study_id, concept=concept_id) and all(
-            scope.allows(study_id, modality=m) for m in _split_modalities(row.modality)
+            scope.allows(study_id, modality=m)
+            for m in split_modalities(row.modality if isinstance(row.modality, str) else None)
         ):
             visible.add(concept_id)
     return frozenset(visible)
@@ -123,17 +118,10 @@ def _lock_studies(db: Session, study_ids: Iterable[str]) -> None:
 def _load_levels(db: Session, studies: list[str]) -> dict[tuple[str, str], int]:
     if not studies:
         return {}
-    levels: dict[tuple[str, str], int] = {}
-    for row in db.scalars(select(StudyFieldLevel).where(StudyFieldLevel.study_id.in_(studies))):
-        if row.field_key.startswith("modality:"):
-            # Expand legacy comma-separated modality keys into their individual modalities.
-            keys = [modality_key(m) for m in _split_modalities(row.field_key.partition(":")[2])]
-        else:
-            keys = [row.field_key]
-        for key in keys:
-            pair = (row.study_id, key)
-            levels[pair] = max(levels.get(pair, 0), row.level)
-    return levels
+    return {
+        (row.study_id, row.field_key): row.level
+        for row in db.scalars(select(StudyFieldLevel).where(StudyFieldLevel.study_id.in_(studies)))
+    }
 
 
 def scope_for(db: Session, user_id: int, warehouse: Warehouse) -> AccessScope:
@@ -252,7 +240,14 @@ def study_fields(warehouse: Warehouse, study_id: str) -> list[Field]:
             )
             frame = warehouse.query_df(query.sql(dialect=DIALECT))
             for raw in frame.m:
-                modalities.update(_split_modalities(raw))
+                modalities.update(split_modalities(raw if isinstance(raw, str) else None))
+    if "modalities" in schema.get("catalog", {}).get("studies", {}):
+        frame = warehouse.query_df(
+            "SELECT modalities FROM catalog.studies WHERE study_id = ? AND modalities IS NOT NULL",
+            [study_id],
+        )
+        for raw in frame.modalities:
+            modalities.update(split_modalities(raw if isinstance(raw, str) else None))
     fields += [Field(modality_key(m), "modality", m) for m in sorted(modalities)]
     return fields
 
@@ -296,46 +291,31 @@ def delete_study_access(db: Session, study_id: str) -> None:
     db.execute(delete(StudyFieldLevel).where(StudyFieldLevel.study_id == study_id))
 
 
-def copy_concept_levels(db: Session, moved: Mapping[int, int]) -> None:
-    """Copy ``concept:<old>`` rules onto ``concept:<new>`` keeping the stricter level; old rows stay. Caller commits."""
+def remap_concept_levels(db: Session, moved: Mapping[int, int]) -> None:
+    """Move ``concept:<old>`` rules to ``concept:<new>`` simultaneously, keeping the max level on merges; caller commits."""
     key_map = {concept_key(old): concept_key(new) for old, new in moved.items() if old != new}
     if not key_map:
         return
+    affected_keys = set(key_map) | set(key_map.values())
     rows = list(
         db.scalars(
             select(StudyFieldLevel)
-            .where(StudyFieldLevel.field_key.in_(key_map))
+            .where(StudyFieldLevel.field_key.in_(affected_keys))
             .order_by(StudyFieldLevel.id)
             .with_for_update()
         )
     )
-    if not rows:
+    if not any(row.field_key in key_map for row in rows):
         return
-    target_levels: dict[tuple[str, str], int] = {}
+    merged: dict[tuple[str, str], int] = {}
     for row in rows:
-        pair = (row.study_id, key_map[row.field_key])
-        target_levels[pair] = max(target_levels.get(pair, 0), row.level)
-    stmt = pg_insert(StudyFieldLevel).values(
-        [
-            {"study_id": study_id, "field_key": field_key, "level": level}
-            for (study_id, field_key), level in sorted(target_levels.items())
-        ]
+        target_key = key_map.get(row.field_key, row.field_key)
+        pair = (row.study_id, target_key)
+        merged[pair] = max(merged.get(pair, 0), row.level)
+    db.execute(delete(StudyFieldLevel).where(StudyFieldLevel.id.in_([row.id for row in rows])))
+    db.flush()
+    db.add_all(
+        StudyFieldLevel(study_id=study_id, field_key=field_key, level=level)
+        for (study_id, field_key), level in sorted(merged.items())
     )
-    stmt = stmt.on_conflict_do_update(
-        index_elements=[StudyFieldLevel.study_id, StudyFieldLevel.field_key],
-        set_={"level": func.greatest(StudyFieldLevel.level, stmt.excluded.level)},
-    )
-    db.execute(stmt)
-    # Expire any target rows already in this session's identity map so uncommitted reads see the new level.
-    for obj in list(db.identity_map.values()):
-        if isinstance(obj, StudyFieldLevel) and (obj.study_id, obj.field_key) in target_levels:
-            db.expire(obj)
-
-
-def drop_stale_concept_levels(db: Session, moved: Mapping[int, int]) -> None:
-    """Delete ``concept:<old>`` rows that are no longer a target in ``moved``; caller commits."""
-    targets = set(moved.values())
-    stale_keys = [concept_key(old) for old in moved if old not in targets]
-    if not stale_keys:
-        return
-    db.execute(delete(StudyFieldLevel).where(StudyFieldLevel.field_key.in_(stale_keys)))
+    db.flush()

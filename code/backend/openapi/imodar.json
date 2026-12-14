@@ -600,6 +600,9 @@
           "404": {
             "description": "Unknown user or study"
           },
+          "503": {
+            "description": "Maintenance in progress"
+          },
           "422": {
             "description": "Validation Error",
             "content": {
@@ -777,6 +780,9 @@
           },
           "422": {
             "description": "Admin role"
+          },
+          "503": {
+            "description": "Maintenance in progress"
           }
         }
       }
@@ -879,6 +885,9 @@
           },
           "404": {
             "description": "Unknown study or field"
+          },
+          "503": {
+            "description": "Maintenance in progress"
           },
           "422": {
             "description": "Validation Error",

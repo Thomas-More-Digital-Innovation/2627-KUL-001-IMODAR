@@ -1,4 +1,4 @@
-"""Tests for access-scope hardening: source_to_concept_map, studies.modalities, and result column labels."""
+"""Tests for access-scope hardening: admin-only source_to_concept_map, studies.modalities, and result column labels."""
 
 from __future__ import annotations
 
@@ -10,17 +10,19 @@ import pytest
 from sqlglot import parse_one
 
 from imodar.access import (
+    ADMIN_ONLY_TABLES,
     CONCEPT_COLUMNS,
     LOCAL_CONCEPT_BASE,
     VOCAB_CONCEPT_COLUMNS,
     AccessScope,
-    StudyScope,
     apply_scope,
     build_scope,
+    scoped_schema,
 )
 from imodar.engine import Warehouse
 from imodar.guard import validate
 from imodar.ingest.merge import create_empty
+from imodar.planner import QueryPlanner, format_schema_prompt
 
 LOCAL_VISIBLE = LOCAL_CONCEPT_BASE + 1
 LOCAL_HIDDEN = LOCAL_CONCEPT_BASE + 2
@@ -108,7 +110,7 @@ def _exec(wh: Warehouse, sql: str, scope: AccessScope | None):
 # ------------------------------------------------------------------ Finding 1: source_to_concept_map & concept-id audit
 
 
-def test_source_to_concept_map_hides_hidden_local_and_standard_concepts_in_sql_and_value_profile(hardened_wh):
+def test_source_to_concept_map_is_admin_only_in_schema_guard_planner_and_value_profile(hardened_wh):
     base = build_scope(
         hardened_wh.schema,
         admin=False,
@@ -118,41 +120,54 @@ def test_source_to_concept_map_hides_hidden_local_and_standard_concepts_in_sql_a
     )
     scope = replace(base, visible_local_concepts=frozenset({LOCAL_VISIBLE}))
 
-    _, res = _exec(
-        hardened_wh,
-        "SELECT source_code, target_concept_id, study_id FROM omop.source_to_concept_map ORDER BY source_code",
-        scope,
-    )
-    assert res.df["source_code"].tolist() == ["VisibleLocalLabel", "VisibleStdLabel"]
-
-    unrestricted_profile = hardened_wh.value_profile()
-    assert "HiddenLocalLabel" in unrestricted_profile["omop.source_to_concept_map.source_code"]
-    assert "HiddenStdLabel" in unrestricted_profile["omop.source_to_concept_map.source_code"]
-    assert "UngrantedStudyLabel" in unrestricted_profile["omop.source_to_concept_map.source_code"]
-
+    # Dropped from scoped_schema and from the planner schema prompt for restricted users.
+    visible = scoped_schema(hardened_wh.schema, scope)
+    assert "source_to_concept_map" not in visible.get("omop", {})
     scoped_profile = hardened_wh.value_profile(scope=scope)
-    assert scoped_profile["omop.source_to_concept_map.source_code"] == ["VisibleLocalLabel", "VisibleStdLabel"]
+    assert not any(key.startswith("omop.source_to_concept_map.") for key in scoped_profile)
+    scoped_prompt = format_schema_prompt(visible, scoped_profile, scope.study_ids)
+    assert "source_to_concept_map" not in scoped_prompt
 
-    # With an empty visible_local_concepts set, even study A's visible local concept mapping is hidden.
-    empty_local_scope = replace(base, visible_local_concepts=frozenset())
-    _, empty_res = _exec(
-        hardened_wh,
-        "SELECT source_code FROM omop.source_to_concept_map ORDER BY source_code",
-        empty_local_scope,
-    )
-    assert empty_res.df["source_code"].tolist() == ["VisibleStdLabel"]
-    assert hardened_wh.value_profile(scope=empty_local_scope)["omop.source_to_concept_map.source_code"] == [
-        "VisibleStdLabel"
-    ]
+    # Guard refuses non-admin queries against the table in all identifier forms.
+    for sql in (
+        "SELECT source_code, target_concept_id FROM omop.source_to_concept_map",
+        "SELECT source_code FROM source_to_concept_map",
+        'SELECT source_code FROM "OMOP"."SOURCE_TO_CONCEPT_MAP"',
+    ):
+        rep = validate(sql, hardened_wh.schema, KNOWN_CONCEPTS, scope=scope)
+        assert not rep.ok
+        assert any(name == "tables" and not ok for name, ok, _ in rep.checks)
 
-
-def test_source_to_concept_map_filtered_case_insensitively_and_without_study_id():
-    schema = {"omop": {"source_to_concept_map": {"source_code": "VARCHAR", "target_concept_id": "BIGINT"}}}
-    scope = AccessScope(studies=(StudyScope("A"),), level=1, visible_local_concepts=frozenset({LOCAL_VISIBLE}))
+    # Defence in depth: direct apply_scope refuses admin-only tables too.
     tree = parse_one('SELECT source_code FROM "OMOP"."SOURCE_TO_CONCEPT_MAP"', read="duckdb")
-    sql = apply_scope(tree, schema, scope).sql(dialect="duckdb")
-    assert f'"target_concept_id" < {LOCAL_CONCEPT_BASE}' in sql
-    assert str(LOCAL_VISIBLE) in sql
+    with pytest.raises(ValueError, match="administrator"):
+        apply_scope(tree, hardened_wh.schema, scope)
+
+    # Admin / unrestricted scopes can query the table, profile it, and see it in the planner prompt.
+    for admin_scope in (None, AccessScope.unrestricted()):
+        _, res = _exec(
+            hardened_wh,
+            "SELECT source_code FROM omop.source_to_concept_map ORDER BY source_code",
+            admin_scope,
+        )
+        assert res.df["source_code"].tolist() == [
+            "HiddenLocalLabel",
+            "HiddenStdLabel",
+            "UngrantedLocalLabel",
+            "UngrantedStudyLabel",
+            "VisibleLocalLabel",
+            "VisibleStdLabel",
+        ]
+        admin_profile = hardened_wh.value_profile(scope=admin_scope)
+        assert "HiddenLocalLabel" in admin_profile["omop.source_to_concept_map.source_code"]
+        assert "HiddenStdLabel" in admin_profile["omop.source_to_concept_map.source_code"]
+        assert "UngrantedStudyLabel" in admin_profile["omop.source_to_concept_map.source_code"]
+        admin_prompt = format_schema_prompt(
+            scoped_schema(hardened_wh.schema, admin_scope),
+            admin_profile,
+            admin_scope.study_ids if admin_scope else None,
+        )
+        assert "omop.source_to_concept_map" in admin_prompt
 
 
 def test_every_warehouse_concept_id_column_is_accounted_for(hardened_wh):
@@ -166,7 +181,10 @@ def test_every_warehouse_concept_id_column_is_accounted_for(hardened_wh):
         for s, tables in hardened_wh.schema.items()
         for t, cols in tables.items()
         for c in cols
-        if "concept_id" in c.lower() and (s, t, c) not in covered and (s, t, c) not in exempt
+        if "concept_id" in c.lower()
+        and (s.lower(), t.lower()) not in ADMIN_ONLY_TABLES
+        and (s, t, c) not in covered
+        and (s, t, c) not in exempt
     ]
     assert unfiltered == []
 
@@ -259,98 +277,95 @@ def test_studies_modalities_handles_quotes_in_modality_names(tmp_path):
 # ------------------------------------------------------------------ Finding 3: Result column labels
 
 
-def test_scoped_result_column_labels_match_unscoped_for_simple_aggregates(hardened_wh):
+@pytest.mark.parametrize(
+    "sql",
+    [
+        (
+            "SELECT study_id, count(*) FROM omop.person GROUP BY study_id "
+            'UNION ALL BY NAME SELECT study_id, count(*) AS "count_star()" FROM omop.person GROUP BY study_id '
+            "ORDER BY study_id"
+        ),
+        (
+            "SELECT study_id, count(*) FROM omop.person GROUP BY study_id "
+            "UNION ALL BY NAME SELECT study_id, count(*) FROM omop.person GROUP BY study_id "
+            "ORDER BY study_id"
+        ),
+        (
+            'SELECT * EXCLUDE ("count_star()") '
+            "FROM (SELECT study_id, count(*) FROM omop.person GROUP BY study_id) "
+            "ORDER BY study_id"
+        ),
+    ],
+)
+def test_union_all_by_name_and_outer_exclude_match_unscoped_duckdb(hardened_wh, sql):
+    raw = hardened_wh.execute(sql)
+    assert raw.error is None, raw.error
+    assert raw.df is not None
+
+    for scope in (None, AccessScope.unrestricted()):
+        _, res = _exec(hardened_wh, sql, scope)
+        assert res.columns == raw.columns
+        assert res.df.shape == raw.df.shape
+        assert res.df.to_dict("records") == raw.df.to_dict("records")
+
+
+class _StubIndex:
+    def resolve(self, mentions, scope=None):
+        return []
+
+
+class _SingleQueryLlm:
+    def __init__(self, sql: str):
+        self.sql = sql
+
+    def chat_json(self, messages, json_schema, temperature, think):
+        return {
+            "status": "ok",
+            "reasoning_steps": "Run query",
+            "data_sources": ["omop.measurement", "omop.person"],
+            "query": self.sql,
+        }
+
+
+def test_planner_sanitizes_scalar_subquery_labels_and_deduplicates_collisions(hardened_wh):
     scope = build_scope(
         hardened_wh.schema,
         admin=False,
         effective_level=1,
         study_ids=["A", "B"],
-        levels={("A", "concept:20"): 3, ("A", "modality:luminex"): 3},
+        levels={("A", "concept:10"): 3, ("A", "concept:20"): 3, ("A", "modality:luminex"): 3},
     )
-    sql = "SELECT count(*), avg(age_years) FROM omop.person"
-    _, unscoped = _exec(hardened_wh, sql, scope=None)
-    _, admin = _exec(hardened_wh, sql, scope=AccessScope.unrestricted())
-    _, scoped = _exec(hardened_wh, sql, scope=scope)
-    assert scoped.columns == unscoped.columns == admin.columns == ["COUNT(*)", "AVG(age_years)"]
 
-
-@pytest.mark.parametrize(
-    "sql",
-    [
-        "SELECT (SELECT count(*) FROM omop.measurement) FROM omop.person",
-        "SELECT (SELECT count(*) FROM omop.measurement WHERE measurement_concept_id = 10) FROM omop.person",
-        "SELECT 1 + (SELECT count(*) FROM omop.measurement) FROM omop.person",
-        "SELECT EXISTS (SELECT 1 FROM omop.measurement m WHERE m.person_id = p.person_id) FROM omop.person p",
-        "WITH c AS (SELECT (SELECT count(*) FROM omop.measurement) FROM omop.person) SELECT * FROM c",
-        "SELECT * FROM (SELECT (SELECT count(*) FROM omop.measurement) FROM omop.person) sub",
-        "SELECT (SELECT count(*) FROM omop.measurement) UNION ALL SELECT (SELECT count(*) FROM omop.person)",
-        "SELECT (SELECT count(*) FROM omop.measurement) INTERSECT SELECT (SELECT count(*) FROM omop.measurement)",
-        "SELECT (SELECT count(*) FROM omop.measurement) EXCEPT SELECT (SELECT count(*) FROM omop.person)",
-        "SELECT (SELECT count(*) FROM catalog.studies) FROM omop.person",
-        "SELECT (SELECT count(*) FROM omop.concept) FROM omop.person",
-        "SELECT (SELECT count(*) FROM omop.source_to_concept_map) FROM omop.person",
-    ],
-)
-def test_scoped_result_column_labels_never_leak_policy_sql(hardened_wh, sql):
-    base = build_scope(
-        hardened_wh.schema,
-        admin=False,
-        effective_level=1,
-        study_ids=["A", "B"],
-        levels={("A", "concept:20"): 3, ("A", "modality:luminex"): 3},
-    )
-    scope = replace(base, visible_local_concepts=frozenset({LOCAL_VISIBLE}))
-
-    unscoped_rep, unscoped_res = _exec(hardened_wh, sql, scope=None)
-    scoped_rep, scoped_res = _exec(hardened_wh, sql, scope=scope)
-
-    assert scoped_res.columns == unscoped_res.columns
-    assert scoped_rep.model_sql == unscoped_rep.model_sql
-    for col in scoped_res.columns:
-        assert 'study_id" IN' not in col
-        assert "luminex" not in col.lower()
-        assert "20" not in col
-        assert str(LOCAL_HIDDEN) not in col
-        assert str(LOCAL_VISIBLE) not in col
-        assert "'E'" not in col
-
-
-def test_duplicate_and_long_unaliased_projections_get_unique_bounded_aliases(hardened_wh):
-    scope = build_scope(hardened_wh.schema, admin=False, effective_level=1, study_ids=["A", "B"], levels={})
     sql = (
         "SELECT "
-        "count(*), "
-        "count(*), "
-        'count(*) AS "COUNT(*)", '
-        "(SELECT count(*) FROM omop.measurement WHERE measurement_concept_id = 10 AND value_as_number > 1), "
-        "(SELECT count(*) FROM omop.measurement WHERE measurement_concept_id = 10 AND value_as_number > 2) "
+        "(SELECT count(*) FROM omop.measurement WHERE measurement_concept_id = 10), "
+        "(SELECT count(*) FROM omop.measurement WHERE measurement_concept_id = 20), "
+        "(SELECT count(*) FROM omop.measurement WHERE measurement_concept_id = 20) "
         "FROM omop.person"
     )
-    _, res = _exec(hardened_wh, sql, scope)
-    assert len(res.columns) == 5
-    assert len(set(res.columns)) == 5
-    assert all(len(c) <= 60 for c in res.columns)
-    assert all('study_id" IN' not in c for c in res.columns)
+    planner = QueryPlanner(hardened_wh, _SingleQueryLlm(sql), _StubIndex())
+    plan = planner.plan_query("Count measurements", scope=scope)
 
+    assert plan.status == "ok", plan.clarification_message
+    assert plan.exec_result is not None and plan.exec_result.df is not None
+    cols = plan.exec_result.columns
+    assert cols == list(plan.exec_result.df.columns)
+    assert len(cols) == 3
+    assert len(set(cols)) == 3
+    assert cols[1] == f"{cols[0]}_2"
+    assert cols[2] == f"{cols[0]}_3"
 
-@pytest.mark.parametrize(
-    "sql,expected_cols",
-    [
-        ("SELECT study_id, age_years FROM omop.person", ["study_id", "age_years"]),
-        ("SELECT p.study_id, p.age_years FROM omop.person p", ["study_id", "age_years"]),
-        ("SELECT * EXCLUDE (age_years) FROM omop.person", None),
-        ("SELECT omop.person.* FROM omop.person", None),
-        ("SELECT omop.person.* EXCLUDE (age_years) FROM omop.person", None),
-        ("SELECT * FROM omop.person", None),
-    ],
-)
-def test_plain_columns_stars_and_exclude_preserve_column_names(hardened_wh, sql, expected_cols):
-    scope = build_scope(hardened_wh.schema, admin=False, effective_level=1, study_ids=["A", "B"], levels={})
-    _, res = _exec(hardened_wh, sql, scope)
-    if expected_cols is not None:
-        assert res.columns == expected_cols
-    else:
-        assert "study_id" in res.columns
-        assert "birth_date" not in res.columns
-        if "EXCLUDE (age_years)" in sql:
-            assert "age_years" not in res.columns
+    for col in cols:
+        assert "study_id\" IN ('" not in col
+        assert "study_id IN ('" not in col
+        assert "'A', 'B'" not in col
+        assert "luminex" not in col.lower()
+        assert "10" not in col
+        assert "20" not in col
+        assert "[hidden]" in col
+
+    # Unrestricted execution preserves raw DuckDB labels untouched.
+    admin_plan = planner.plan_query("Count measurements", scope=AccessScope.unrestricted())
+    assert admin_plan.status == "ok"
+    assert admin_plan.exec_result is not None
+    assert "[hidden]" not in " ".join(admin_plan.exec_result.columns)

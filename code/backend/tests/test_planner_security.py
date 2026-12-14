@@ -409,6 +409,19 @@ def test_combined_modality_coverage_row_is_hidden(full_warehouse, monkeypatch):
     other_scope = AccessScope(studies=(StudyScope("A", hidden_modalities=frozenset({"mass_spec"})),), level=1)
     assert any(cv["modality"] == "clinical, luminex" for cv in index.visible_coverage(10, other_scope))
 
+    # Whitespace-padded single and comma-separated modalities are governed by stripped keys, preserving case.
+    padded_scope = AccessScope(studies=(StudyScope("A", hidden_modalities=frozenset({"imaging", "luminex"})),), level=1)
+    index.coverage[10] = [
+        {"study_id": "A", "modality": " imaging"},
+        {"study_id": "A", "modality": "clinical ,  luminex"},
+        {"study_id": "A", "modality": "clinical ,  Luminex"},
+    ]
+    assert [cv["modality"] for cv in index.visible_coverage(10, padded_scope)] == ["clinical ,  Luminex"]
+    index.value_provenance[("omop.measurement.timepoint", "PaddedTP", None)] = {("A", 10, " imaging")}
+    assert not index.value_visible("omop.measurement.timepoint", "PaddedTP", None, padded_scope)
+    index.value_provenance[("omop.measurement.timepoint", "UpperTP", None)] = {("A", 10, " Imaging")}
+    assert index.value_visible("omop.measurement.timepoint", "UpperTP", None, padded_scope)
+
 
 def test_timepoint_provenance_hides_hidden_concept_and_modality(full_warehouse, monkeypatch):
     monkeypatch.setattr(terminology_qdrant, "QdrantConceptStore", StubQdrant)

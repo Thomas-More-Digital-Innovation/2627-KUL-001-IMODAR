@@ -2231,6 +2231,13 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
+            /** @description Maintenance in progress */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
         };
     };
     list_role_levels_api_admin_role_levels_get: {
@@ -2400,6 +2407,13 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description Maintenance in progress */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
         };
     };
     get_study_fields_api_admin_studies__study_id__fields_get: {
@@ -2507,6 +2521,13 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
+            };
+            /** @description Maintenance in progress */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
