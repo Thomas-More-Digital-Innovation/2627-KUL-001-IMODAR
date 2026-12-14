@@ -9,7 +9,7 @@ from sqlalchemy import delete
 
 from imodar import config, terminology_qdrant
 from imodar.access import AccessScope
-from imodar.api import main, warehouse_state
+from imodar.api import deps, warehouse_state
 from imodar.api.auth import Principal, require_user
 from imodar.api.main import app
 from imodar.api.warehouse_state import WarehouseState
@@ -115,7 +115,7 @@ def test_analysis_request_pins_scope_and_pipeline_to_same_warehouse_across_reloa
     monkeypatch.setattr(config, "DB_PATH", reload_warehouse_path)
     monkeypatch.setattr(warehouse_state, "Pipeline", _StubPipeline)
     local_state = WarehouseState(reload_warehouse_path)
-    monkeypatch.setattr(main, "state", local_state)
+    monkeypatch.setattr(deps, "state", local_state)
 
     opened_warehouses: list[Warehouse] = []
     real_pipeline = local_state.pipeline
@@ -166,7 +166,7 @@ def test_studies_request_pins_one_warehouse_across_reload(session, reload_wareho
 
     monkeypatch.setattr(config, "DB_PATH", reload_warehouse_path)
     local_state = WarehouseState(reload_warehouse_path)
-    monkeypatch.setattr(main, "state", local_state)
+    monkeypatch.setattr(deps, "state", local_state)
 
     initial_wh = local_state.warehouse()
     reloaded_wh: list[Warehouse] = []

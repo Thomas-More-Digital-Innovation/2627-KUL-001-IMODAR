@@ -5,28 +5,26 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Annotated
 
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from ..access import AccessScope
-from ..auth import access_service
 from ..auth.security import cipher
-from ..db.session import get_engine, get_session
+from ..db.session import get_engine
 from ..engine import Warehouse
 from ..ingest import service, vocabulary_service
-from ..pipeline import Pipeline
 from .access import router as access_router
-from .auth import CurrentPrincipal, require_user
+from .analyses import router as analyses_router
+from .auth import require_user
 from .auth import router as auth_router
-from .contracts import AnalysisRequest, AnalysisResponse, HealthResponse, Study
+from .contracts import HealthResponse, Study
+from .deps import Scope, get_warehouse
 from .maintenance import MaintenanceActive, in_service, maintenance
-from .mapping import to_response, to_turns
 from .mappings import router as mappings_router
 from .studies import router as studies_router
 from .vocabularies import router as vocabularies_router
-from .warehouse_state import state
 
 logger = logging.getLogger(__name__)
 
@@ -62,52 +60,6 @@ def maintenance_unavailable(_: Request, error: MaintenanceActive) -> JSONRespons
 def database_unavailable(_: Request, error: OperationalError) -> JSONResponse:
     logger.error("Application database unavailable", exc_info=error)
     return JSONResponse({"detail": "The application database is unavailable."}, 503)
-
-
-def get_warehouse(request: Request) -> Warehouse:
-    if (pinned := getattr(request.state, "warehouse", None)) is not None:
-        return pinned
-    try:
-        warehouse = state.warehouse()
-    except FileNotFoundError as error:
-        logger.exception("Warehouse unavailable")
-        raise HTTPException(503, "The data warehouse is unavailable.") from error
-    request.state.warehouse = warehouse
-    return warehouse
-
-
-def get_pipeline() -> Pipeline:
-    try:
-        return state.pipeline()
-    except FileNotFoundError as error:
-        logger.exception("Warehouse unavailable")
-        raise HTTPException(503, "The data warehouse is unavailable.") from error
-    except RuntimeError as error:
-        logger.exception("Terminology service unavailable")
-        raise HTTPException(503, "The terminology service is unavailable.") from error
-
-
-def _pinned_pipeline(request: Request, pipeline: Annotated[Pipeline, Depends(get_pipeline)]) -> Pipeline:
-    # Pin the pipeline's warehouse on the request before get_scope runs so a concurrent reload
-    # cannot pair a scope built from one warehouse version with a pipeline executing on another.
-    if (wh := getattr(pipeline, "wh", None)) is not None:
-        request.state.warehouse = wh
-    return pipeline
-
-
-def get_scope(
-    principal: CurrentPrincipal,
-    db: Annotated[Session, Depends(get_session)],
-    warehouse: Annotated[Warehouse, Depends(get_warehouse)],
-) -> AccessScope:
-    """The studies and fields the signed-in user may read, loaded fresh for every request."""
-    scope = access_service.scope_for(db, principal.user_id, warehouse)
-    # Returns the connection to the pool; an analysis can run for minutes.
-    db.rollback()
-    return scope
-
-
-Scope = Annotated[AccessScope, Depends(get_scope)]
 
 
 @app.get("/api/health")
@@ -154,23 +106,4 @@ def list_studies(warehouse: Annotated[Warehouse, Depends(get_warehouse)], scope:
     return visible
 
 
-@app.post(
-    "/api/analyses",
-    dependencies=[Depends(require_user), Depends(in_service), Depends(_pinned_pipeline)],
-    responses={503: {"description": "A dependency is unavailable"}},
-)
-def create_analysis(
-    request: AnalysisRequest, pipeline: Annotated[Pipeline, Depends(_pinned_pipeline)], scope: Scope
-) -> AnalysisResponse:
-    """Plan, validate, execute and summarise a question, reading it as a follow-up to ``history``."""
-    question = request.question.strip()
-    if not question:
-        raise HTTPException(422, "The question must not be blank.")
-    try:
-        result = pipeline.run(
-            question, think=request.think, graphs=request.graphs, history=to_turns(request.history), scope=scope
-        )
-        return to_response(result)
-    except RuntimeError as error:
-        logger.exception("Analysis dependency failed")
-        raise HTTPException(503, "The analysis service is unavailable.") from error
+app.include_router(analyses_router)

@@ -9,7 +9,8 @@ from sqlalchemy import create_engine, delete, make_url
 from sqlalchemy.orm import Session
 
 from imodar import config
-from imodar.db.models import User
+from imodar.api.auth import Principal
+from imodar.db.models import Role, User, UserStatus
 from imodar.db.session import get_engine
 from imodar.engine import Warehouse
 
@@ -64,3 +65,11 @@ def session(engine):
         session.rollback()
         session.execute(delete(User))
         session.commit()
+
+
+@pytest.fixture
+def analysis_principal(session):
+    user = User(email="analyst@example.com", full_name="Analyst", role=Role.RESEARCHER, status=UserStatus.ACTIVE)
+    session.add(user)
+    session.commit()
+    return Principal(user.id, 0, user.email, user.full_name, user.role)

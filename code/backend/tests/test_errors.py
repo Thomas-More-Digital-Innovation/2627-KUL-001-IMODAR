@@ -6,7 +6,8 @@ from fastapi.testclient import TestClient
 from imodar import errors
 from imodar.access import AccessScope, StudyScope
 from imodar.api.auth import require_user
-from imodar.api.main import app, get_pipeline, get_scope, get_warehouse
+from imodar.api.deps import get_pipeline, get_scope, get_warehouse
+from imodar.api.main import app
 from imodar.engine import ExecResult
 from imodar.pipeline import Pipeline
 
@@ -170,7 +171,7 @@ class _FailingLlm:
         }
 
 
-def test_api_analysis_returns_only_fixed_message_on_duckdb_failure(warehouse, monkeypatch):
+def test_api_analysis_returns_only_fixed_message_on_duckdb_failure(warehouse, monkeypatch, analysis_principal):
     raw_error = (
         "IOException: IO Error: Cannot open file '/var/lib/imodar/secret.duckdb'\n"
         "LINE 1: SELECT person_id FROM omop.person WHERE \"study_id\" IN ('T-1')"
@@ -183,17 +184,20 @@ def test_api_analysis_returns_only_fixed_message_on_duckdb_failure(warehouse, mo
         concept_index=_StubIndex(),
     )
     app.dependency_overrides[get_warehouse] = lambda: warehouse
-    app.dependency_overrides[require_user] = lambda: None
+    app.dependency_overrides[require_user] = lambda: analysis_principal
     app.dependency_overrides[get_pipeline] = lambda: pipeline
     app.dependency_overrides[get_scope] = lambda: SCOPED
     try:
         client = TestClient(app)
         resp = client.post("/api/analyses", json={"question": "List people"})
+        assert resp.status_code == 200
+        saved = client.get(f"/api/analyses/{resp.json()['analysis_id']}")
+        assert saved.status_code == 200
     finally:
         app.dependency_overrides.clear()
 
-    assert resp.status_code == 200
     body = resp.json()
+    assert saved.json()["turns"][0]["result"] == {key: value for key, value in body.items() if key != "analysis_id"}
     assert body["status"] == "error"
     assert body["summary"] == "The query could not be executed."
     assert body["table"] is None

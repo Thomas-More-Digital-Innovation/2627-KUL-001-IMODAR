@@ -20,19 +20,11 @@ class Study(BaseModel):
     modalities: str
 
 
-class PreviousTurn(BaseModel):
-    question: str = Field(min_length=1, max_length=2000)
-    status: Literal["ok", "clarify", "error"]
-    summary: str = Field(default="", max_length=50000)
-    sql: str = Field(default="", max_length=50000)
-
-
 class AnalysisRequest(BaseModel):
     question: str = Field(min_length=1, max_length=2000)
-    history: list[PreviousTurn] = Field(
-        default_factory=list,
-        max_length=20,
-        description="Earlier turns of the same analysis, oldest first, so a follow-up is planned in context.",
+    analysis_id: int | None = Field(
+        default=None,
+        description="Saved analysis to continue, planned as a follow-up to its earlier turns; null starts a new one.",
     )
     think: bool | None = Field(default=None, description="Model thinking mode; null uses the server default.")
     graphs: bool = Field(default=False, description="Also let the model choose graphs for the result.")
@@ -90,7 +82,7 @@ class GraphReport(BaseModel):
     error: str | None
 
 
-class AnalysisResponse(BaseModel):
+class AnalysisResult(BaseModel):
     question: str
     status: Literal["ok", "clarify", "error"]
     summary: str
@@ -98,6 +90,29 @@ class AnalysisResponse(BaseModel):
     table: ResultTable | None
     graphs: GraphReport | None = Field(description="Null when graphs were not requested or there is no result.")
     audit: AuditTrail
+
+
+class AnalysisResponse(AnalysisResult):
+    analysis_id: int = Field(description="The saved analysis this turn was appended to.")
+
+
+class AnalysisSummary(BaseModel):
+    id: int
+    title: str
+    created_at: datetime
+    updated_at: datetime
+
+
+class SavedTurn(BaseModel):
+    question: str
+    created_at: datetime
+    result: AnalysisResult | None = Field(
+        description="Null when the user's access has changed since the turn ran; it must be asked again."
+    )
+
+
+class SavedAnalysisResponse(AnalysisSummary):
+    turns: list[SavedTurn] = Field(description="Oldest first.")
 
 
 class LoginRequest(BaseModel):

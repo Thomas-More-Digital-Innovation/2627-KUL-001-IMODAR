@@ -6,9 +6,11 @@ Pure pipeline module: the API layer loads grants and levels from Postgres and bu
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 
 from sqlglot import exp
 
@@ -156,6 +158,19 @@ class AccessScope:
             or (concept is not None and concept in study.hidden_concepts)
             or (modality is not None and any(part in study.hidden_modalities for part in split_modalities(modality)))
         )
+
+
+def scope_fingerprint(scope: AccessScope) -> str:
+    """Hash the access policy independently of local concepts present in the warehouse."""
+    if scope.studies is None:
+        return hashlib.sha256(b'"unrestricted"').hexdigest()
+    studies = [
+        {key: sorted(value) if isinstance(value, frozenset) else value for key, value in asdict(study).items()}
+        for study in scope.studies
+    ]
+    studies.sort(key=lambda study: json.dumps(study, sort_keys=True))
+    canonical = json.dumps({"level": scope.level, "studies": studies}, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode()).hexdigest()
 
 
 def study_tables(schema: Schema) -> list[tuple[str, str]]:

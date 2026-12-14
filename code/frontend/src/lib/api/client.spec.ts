@@ -1,15 +1,18 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createAnalysis } from './client';
+import { createAnalysis, deleteAnalysis, getAnalysis, listAnalyses } from './client';
 
 describe('createAnalysis', () => {
   it('posts the question', async () => {
     const fetcher = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ status: 'ok' }));
-    await createAnalysis({ question: 'How many?', think: true, graphs: true }, fetcher);
+    await createAnalysis(
+      { question: 'How many?', analysis_id: 12, think: true, graphs: true },
+      fetcher,
+    );
     expect(fetcher).toHaveBeenCalledWith(
       '/api/analyses',
       expect.objectContaining({
         method: 'POST',
-        body: '{"question":"How many?","think":true,"graphs":true}',
+        body: '{"question":"How many?","analysis_id":12,"think":true,"graphs":true}',
       }),
     );
   });
@@ -23,5 +26,33 @@ describe('createAnalysis', () => {
     await expect(createAnalysis({ question: 'x', graphs: false }, fetcher)).rejects.toThrow(
       message,
     );
+  });
+});
+
+describe('saved analyses', () => {
+  const summary = {
+    id: 12,
+    title: 'How many?',
+    created_at: '2026-01-01T00:00:00Z',
+    updated_at: '2026-01-01T00:00:00Z',
+  };
+
+  it('lists saved analyses', async () => {
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(Response.json([summary]));
+    await expect(listAnalyses(fetcher)).resolves.toEqual([summary]);
+    expect(fetcher).toHaveBeenCalledWith('/api/analyses', {});
+  });
+
+  it('loads a saved analysis', async () => {
+    const detail = { ...summary, turns: [] };
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(Response.json(detail));
+    await expect(getAnalysis(12, fetcher)).resolves.toEqual(detail);
+    expect(fetcher).toHaveBeenCalledWith('/api/analyses/12', {});
+  });
+
+  it('deletes a saved analysis without reading a response body', async () => {
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { status: 204 }));
+    await expect(deleteAnalysis(12, fetcher)).resolves.toBeUndefined();
+    expect(fetcher).toHaveBeenCalledWith('/api/analyses/12', { method: 'DELETE' });
   });
 });

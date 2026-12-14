@@ -1881,9 +1881,33 @@
       }
     },
     "/api/analyses": {
+      "get": {
+        "summary": "List Analyses",
+        "description": "List the signed-in user's saved analyses, most recently updated first.",
+        "operationId": "list_analyses_api_analyses_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/AnalysisSummary"
+                  },
+                  "type": "array",
+                  "title": "Response List Analyses Api Analyses Get"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated"
+          }
+        }
+      },
       "post": {
         "summary": "Create Analysis",
-        "description": "Plan, validate, execute and summarise a question, reading it as a follow-up to ``history``.",
+        "description": "Run a new question or a follow-up to a saved analysis and save its result.",
         "operationId": "create_analysis_api_analyses_post",
         "requestBody": {
           "content": {
@@ -1906,8 +1930,97 @@
               }
             }
           },
+          "401": {
+            "description": "Not authenticated"
+          },
           "503": {
             "description": "A dependency is unavailable"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/analyses/{analysis_id}": {
+      "get": {
+        "summary": "Get Analysis",
+        "description": "Get the analysis and its ordered turns, withholding results from a different access scope.",
+        "operationId": "get_analysis_api_analyses__analysis_id__get",
+        "parameters": [
+          {
+            "name": "analysis_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Analysis Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SavedAnalysisResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated"
+          },
+          "404": {
+            "description": "Not found"
+          },
+          "503": {
+            "description": "Maintenance in progress"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Delete Analysis",
+        "description": "Delete an analysis and all its turns for the signed-in user.",
+        "operationId": "delete_analysis_api_analyses__analysis_id__delete",
+        "parameters": [
+          {
+            "name": "analysis_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Analysis Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "description": "Not authenticated"
+          },
+          "404": {
+            "description": "Not found"
           },
           "422": {
             "description": "Validation Error",
@@ -2036,14 +2149,17 @@
             "minLength": 1,
             "title": "Question"
           },
-          "history": {
-            "items": {
-              "$ref": "#/components/schemas/PreviousTurn"
-            },
-            "type": "array",
-            "maxItems": 20,
-            "title": "History",
-            "description": "Earlier turns of the same analysis, oldest first, so a follow-up is planned in context."
+          "analysis_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Analysis Id",
+            "description": "Saved analysis to continue, planned as a follow-up to its earlier turns; null starts a new one."
           },
           "think": {
             "anyOf": [
@@ -2116,6 +2232,72 @@
           },
           "audit": {
             "$ref": "#/components/schemas/AuditTrail"
+          },
+          "analysis_id": {
+            "type": "integer",
+            "title": "Analysis Id",
+            "description": "The saved analysis this turn was appended to."
+          }
+        },
+        "type": "object",
+        "required": [
+          "question",
+          "status",
+          "summary",
+          "elapsed_ms",
+          "table",
+          "graphs",
+          "audit",
+          "analysis_id"
+        ],
+        "title": "AnalysisResponse"
+      },
+      "AnalysisResult": {
+        "properties": {
+          "question": {
+            "type": "string",
+            "title": "Question"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "clarify",
+              "error"
+            ],
+            "title": "Status"
+          },
+          "summary": {
+            "type": "string",
+            "title": "Summary"
+          },
+          "elapsed_ms": {
+            "type": "number",
+            "title": "Elapsed Ms"
+          },
+          "table": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ResultTable"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "graphs": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GraphReport"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null when graphs were not requested or there is no result."
+          },
+          "audit": {
+            "$ref": "#/components/schemas/AuditTrail"
           }
         },
         "type": "object",
@@ -2128,7 +2310,37 @@
           "graphs",
           "audit"
         ],
-        "title": "AnalysisResponse"
+        "title": "AnalysisResult"
+      },
+      "AnalysisSummary": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "AnalysisSummary"
       },
       "AuditTrail": {
         "properties": {
@@ -3011,43 +3223,6 @@
         "title": "NewConcept",
         "description": "A concept the warehouse lacks; options refer to it by its negative placeholder id until merge."
       },
-      "PreviousTurn": {
-        "properties": {
-          "question": {
-            "type": "string",
-            "maxLength": 2000,
-            "minLength": 1,
-            "title": "Question"
-          },
-          "status": {
-            "type": "string",
-            "enum": [
-              "ok",
-              "clarify",
-              "error"
-            ],
-            "title": "Status"
-          },
-          "summary": {
-            "type": "string",
-            "maxLength": 50000,
-            "title": "Summary",
-            "default": ""
-          },
-          "sql": {
-            "type": "string",
-            "maxLength": 50000,
-            "title": "Sql",
-            "default": ""
-          }
-        },
-        "type": "object",
-        "required": [
-          "question",
-          "status"
-        ],
-        "title": "PreviousTurn"
-      },
       "RecoveryCodesResponse": {
         "properties": {
           "recovery_codes": {
@@ -3244,6 +3419,76 @@
           "study_ids"
         ],
         "title": "RoleStudies"
+      },
+      "SavedAnalysisResponse": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          },
+          "turns": {
+            "items": {
+              "$ref": "#/components/schemas/SavedTurn"
+            },
+            "type": "array",
+            "title": "Turns",
+            "description": "Oldest first."
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "created_at",
+          "updated_at",
+          "turns"
+        ],
+        "title": "SavedAnalysisResponse"
+      },
+      "SavedTurn": {
+        "properties": {
+          "question": {
+            "type": "string",
+            "title": "Question"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "result": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AnalysisResult"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null when the user's access has changed since the turn ran; it must be asked again."
+          }
+        },
+        "type": "object",
+        "required": [
+          "question",
+          "created_at",
+          "result"
+        ],
+        "title": "SavedTurn"
       },
       "SessionsResponse": {
         "properties": {

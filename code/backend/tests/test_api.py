@@ -6,9 +6,9 @@ from fastapi.testclient import TestClient
 
 from imodar.access import AccessScope
 from imodar.api.auth import require_user
-from imodar.api.main import app, get_pipeline, get_scope, get_warehouse
+from imodar.api.deps import get_pipeline, get_scope, get_warehouse
+from imodar.api.main import app
 from imodar.concepts import ConceptHit, Resolution
-from imodar.conversation import Turn
 from imodar.guard import validate
 from imodar.pipeline import PipelineResult
 from imodar.plot_planner import Graph, GraphResult
@@ -46,9 +46,9 @@ class StubPipeline:
 
 
 @pytest.fixture
-def client(warehouse):
+def client(warehouse, analysis_principal):
     app.dependency_overrides[get_warehouse] = lambda: warehouse
-    app.dependency_overrides[require_user] = lambda: None
+    app.dependency_overrides[require_user] = lambda: analysis_principal
     app.dependency_overrides[get_pipeline] = lambda: StubPipeline(warehouse)
     app.dependency_overrides[get_scope] = AccessScope.unrestricted
     yield TestClient(app)
@@ -81,28 +81,6 @@ def test_thinking_mode_reaches_the_pipeline(client, warehouse, body, expected):
     app.dependency_overrides[get_pipeline] = lambda: pipeline
     client.post("/api/analyses", json={"question": "ages", **body})
     assert pipeline.think is expected
-
-
-def test_follow_up_history_reaches_the_pipeline(client, warehouse):
-    pipeline = StubPipeline(warehouse)
-    app.dependency_overrides[get_pipeline] = lambda: pipeline
-    earlier = {"question": "ages", "status": "ok", "summary": "Two people.", "sql": SQL}
-    assert client.post("/api/analyses", json={"question": "only women", "history": [earlier]}).status_code == 200
-    assert pipeline.history == [Turn("ages", "ok", "Two people.", SQL)]
-    ask(client, "ages")
-    assert pipeline.history == []
-
-
-@pytest.mark.parametrize(
-    "history",
-    [
-        [{"question": "a", "status": "ok"}] * 21,
-        [{"question": "a", "status": "done"}],
-        [{"question": "", "status": "ok"}],
-    ],
-)
-def test_rejects_invalid_history(client, history):
-    assert client.post("/api/analyses", json={"question": "ages", "history": history}).status_code == 422
 
 
 def test_graphs_are_returned_only_on_request(client):

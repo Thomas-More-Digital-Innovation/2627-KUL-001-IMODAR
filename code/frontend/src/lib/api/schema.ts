@@ -775,14 +775,42 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /**
+         * List Analyses
+         * @description List the signed-in user's saved analyses, most recently updated first.
+         */
+        get: operations["list_analyses_api_analyses_get"];
         put?: never;
         /**
          * Create Analysis
-         * @description Plan, validate, execute and summarise a question, reading it as a follow-up to ``history``.
+         * @description Run a new question or a follow-up to a saved analysis and save its result.
          */
         post: operations["create_analysis_api_analyses_post"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/analyses/{analysis_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Analysis
+         * @description Get the analysis and its ordered turns, withholding results from a different access scope.
+         */
+        get: operations["get_analysis_api_analyses__analysis_id__get"];
+        put?: never;
+        post?: never;
+        /**
+         * Delete Analysis
+         * @description Delete an analysis and all its turns for the signed-in user.
+         */
+        delete: operations["delete_analysis_api_analyses__analysis_id__delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -838,10 +866,10 @@ export interface components {
             /** Question */
             question: string;
             /**
-             * History
-             * @description Earlier turns of the same analysis, oldest first, so a follow-up is planned in context.
+             * Analysis Id
+             * @description Saved analysis to continue, planned as a follow-up to its earlier turns; null starts a new one.
              */
-            history?: components["schemas"]["PreviousTurn"][];
+            analysis_id?: number | null;
             /**
              * Think
              * @description Model thinking mode; null uses the server default.
@@ -871,6 +899,46 @@ export interface components {
             /** @description Null when graphs were not requested or there is no result. */
             graphs: components["schemas"]["GraphReport"] | null;
             audit: components["schemas"]["AuditTrail"];
+            /**
+             * Analysis Id
+             * @description The saved analysis this turn was appended to.
+             */
+            analysis_id: number;
+        };
+        /** AnalysisResult */
+        AnalysisResult: {
+            /** Question */
+            question: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "ok" | "clarify" | "error";
+            /** Summary */
+            summary: string;
+            /** Elapsed Ms */
+            elapsed_ms: number;
+            table: components["schemas"]["ResultTable"] | null;
+            /** @description Null when graphs were not requested or there is no result. */
+            graphs: components["schemas"]["GraphReport"] | null;
+            audit: components["schemas"]["AuditTrail"];
+        };
+        /** AnalysisSummary */
+        AnalysisSummary: {
+            /** Id */
+            id: number;
+            /** Title */
+            title: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
         };
         /** AuditTrail */
         AuditTrail: {
@@ -1218,26 +1286,6 @@ export interface components {
             /** Parent Id */
             parent_id?: number | null;
         };
-        /** PreviousTurn */
-        PreviousTurn: {
-            /** Question */
-            question: string;
-            /**
-             * Status
-             * @enum {string}
-             */
-            status: "ok" | "clarify" | "error";
-            /**
-             * Summary
-             * @default
-             */
-            summary: string;
-            /**
-             * Sql
-             * @default
-             */
-            sql: string;
-        };
         /** RecoveryCodesResponse */
         RecoveryCodesResponse: {
             /** Recovery Codes */
@@ -1306,6 +1354,40 @@ export interface components {
              * @description Every user with this role can query these studies.
              */
             study_ids: string[];
+        };
+        /** SavedAnalysisResponse */
+        SavedAnalysisResponse: {
+            /** Id */
+            id: number;
+            /** Title */
+            title: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+            /**
+             * Turns
+             * @description Oldest first.
+             */
+            turns: components["schemas"]["SavedTurn"][];
+        };
+        /** SavedTurn */
+        SavedTurn: {
+            /** Question */
+            question: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** @description Null when the user's access has changed since the turn ran; it must be asked again. */
+            result: components["schemas"]["AnalysisResult"] | null;
         };
         /** SessionsResponse */
         SessionsResponse: {
@@ -3382,6 +3464,33 @@ export interface operations {
             };
         };
     };
+    list_analyses_api_analyses_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AnalysisSummary"][];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     create_analysis_api_analyses_post: {
         parameters: {
             query?: never;
@@ -3404,6 +3513,13 @@ export interface operations {
                     "application/json": components["schemas"]["AnalysisResponse"];
                 };
             };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -3419,6 +3535,101 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    get_analysis_api_analyses__analysis_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                analysis_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SavedAnalysisResponse"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Maintenance in progress */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    delete_analysis_api_analyses__analysis_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                analysis_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
             };
         };
     };

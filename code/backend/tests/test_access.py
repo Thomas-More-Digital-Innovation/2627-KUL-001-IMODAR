@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 import pytest
 from sqlglot import parse_one
 
@@ -13,6 +15,7 @@ from imodar.access import (
     is_visible,
     modality_key,
     redact,
+    scope_fingerprint,
     scoped_schema,
     split_modalities,
 )
@@ -327,3 +330,29 @@ def test_scoped_schema_drops_source_to_concept_map_for_restricted_scope():
     assert "source_to_concept_map" not in scoped_schema(schema, restricted)["omop"]
     assert "source_to_concept_map" in scoped_schema(schema, AccessScope.unrestricted())["omop"]
     assert "source_to_concept_map" in scoped_schema(schema, None)["omop"]
+
+
+def test_scope_fingerprint_ignores_study_order_and_visible_local_concepts():
+    alpha = StudyScope("alpha", frozenset({"omop.person.birth_date", "omop.person.year_of_birth"}), frozenset({1, 2}))
+    beta = StudyScope("beta", hidden_modalities=frozenset({"lab", "imaging"}))
+    first = AccessScope((alpha, beta), level=2, visible_local_concepts=frozenset({LOCAL_CONCEPT_BASE}))
+    second = AccessScope((beta, alpha), level=2, visible_local_concepts=frozenset())
+    fingerprint = scope_fingerprint(first)
+    assert len(fingerprint) == 64
+    assert fingerprint == scope_fingerprint(second)
+
+
+def test_scope_fingerprint_changes_with_restrictions():
+    study = StudyScope("alpha")
+    scope = AccessScope((study,), level=1)
+    fingerprint = scope_fingerprint(scope)
+    for changed in (
+        replace(scope, level=2),
+        replace(scope, studies=()),
+        replace(scope, studies=(replace(study, hidden_columns=frozenset({"omop.person.birth_date"})),)),
+        replace(scope, studies=(replace(study, hidden_concepts=frozenset({42})),)),
+        replace(scope, studies=(replace(study, hidden_modalities=frozenset({"lab"})),)),
+        AccessScope.unrestricted(),
+    ):
+        assert fingerprint != scope_fingerprint(changed)
+    assert scope_fingerprint(AccessScope.unrestricted()) == scope_fingerprint(AccessScope(None, level=1))

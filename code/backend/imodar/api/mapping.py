@@ -7,15 +7,15 @@ from ..conversation import Turn
 from ..engine import ExecResult
 from ..pipeline import PipelineResult
 from .contracts import (
-    AnalysisResponse,
+    AnalysisResult,
     AuditTrail,
     Graph,
     GraphReport,
     GuardCheck,
-    PreviousTurn,
     RejectedGraph,
     ResolvedEntity,
     ResultTable,
+    SavedTurn,
 )
 
 
@@ -94,11 +94,11 @@ def _summary(result: PipelineResult) -> str:
     return result.synthesis
 
 
-def to_response(result: PipelineResult) -> AnalysisResponse:
+def to_response(result: PipelineResult) -> AnalysisResult:
     """Expose a pipeline result together with everything needed to audit it."""
     checks = result.guard_report.checks if result.guard_report else []
     sql = result.guard_report.model_sql if result.guard_report and result.guard_report.model_sql else result.sql
-    return AnalysisResponse(
+    return AnalysisResult(
         question=result.question,
         status=result.status,
         summary=_summary(result),
@@ -116,5 +116,10 @@ def to_response(result: PipelineResult) -> AnalysisResponse:
     )
 
 
-def to_turns(history: list[PreviousTurn]) -> list[Turn]:
-    return [Turn(question=turn.question, status=turn.status, summary=turn.summary, sql=turn.sql) for turn in history]
+def to_turns(history: list[SavedTurn]) -> list[Turn]:
+    """Build planner history from saved turns whose results are visible."""
+    return [
+        Turn(question=turn.question, status=result.status, summary=result.summary, sql=result.audit.sql)
+        for turn in history
+        if (result := turn.result) is not None
+    ]

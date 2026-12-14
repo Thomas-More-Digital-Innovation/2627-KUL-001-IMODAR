@@ -118,6 +118,33 @@ class RecoveryCode(Base):
 Index("uq_users_email_lower", func.lower(User.email), unique=True)
 
 
+class Analysis(Base):
+    """A signed-in user's saved conversation."""
+
+    __tablename__ = "analyses"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    title: Mapped[str] = mapped_column(String(200))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class AnalysisTurn(Base):
+    """A saved result and the access fingerprint under which it ran."""
+
+    __tablename__ = "analysis_turns"
+    __table_args__ = (UniqueConstraint("analysis_id", "position"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    analysis_id: Mapped[int] = mapped_column(ForeignKey("analyses.id", ondelete="CASCADE"))
+    position: Mapped[int]
+    question: Mapped[str] = mapped_column(String(2000))
+    result: Mapped[dict] = mapped_column(JSONB)
+    access_fingerprint: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class ImportStatus(enum.StrEnum):
     DRAFT = "draft"
     QUEUED = "queued"
