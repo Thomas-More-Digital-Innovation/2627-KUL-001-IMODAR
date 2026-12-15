@@ -49,13 +49,20 @@ def _create_warehouse(path):
         con.execute("CREATE SCHEMA catalog")
         con.execute("CREATE SCHEMA omop")
         con.execute(
-            "CREATE TABLE catalog.studies "
-            "(study_id VARCHAR, study_name VARCHAR, n_participants INT, modalities VARCHAR, has_data BOOLEAN)"
+            "CREATE TABLE catalog.studies (study_id VARCHAR, study_name VARCHAR, target_condition VARCHAR, "
+            "protocol_type VARCHAR, modalities VARCHAR, description VARCHAR, n_participants INT, n_cases INT, "
+            "n_controls INT, has_data BOOLEAN)"
         )
         con.execute(
             "INSERT INTO catalog.studies VALUES "
-            "('S-1', 'Study One', 2, 'clinical, luminex', true), ('S-2', 'Study Two', 1, 'clinical', true)"
+            "('S-1', 'Study One', 'Ovarian cancer', 'case-control', 'clinical, luminex', 'Serum biomarkers', "
+            "2, 1, 1, true), "
+            "('S-2', 'Study Two', NULL, NULL, 'clinical', NULL, 1, NULL, NULL, true)"
         )
+        con.execute(
+            "CREATE TABLE catalog.data_files (study_id VARCHAR, file_name VARCHAR, asset_type VARCHAR, size_bytes BIGINT)"
+        )
+        con.execute("INSERT INTO catalog.data_files VALUES ('S-1', 'serum.xlsx', 'tabular', 2048)")
         con.execute("CREATE TABLE omop.person (person_id INT, study_id VARCHAR, birth_date DATE, age_years DOUBLE)")
         con.execute(
             "INSERT INTO omop.person VALUES (1, 'S-1', DATE '1980-05-01', 45.0), (2, 'S-2', DATE '1990-01-15', 35.0)"
@@ -379,35 +386,76 @@ def test_list_studies_applies_field_and_modality_restrictions(client, users, act
                 "fields": [
                     {"key": "column:catalog.studies.study_name", "level": 3},
                     {"key": "column:catalog.studies.n_participants", "level": 3},
+                    {"key": "column:catalog.studies.description", "level": 3},
+                    {"key": "column:catalog.data_files.size_bytes", "level": 3},
                     {"key": "modality:luminex", "level": 3},
                 ]
             },
         ).status_code
         == 200
     )
+    s2 = {
+        "study_id": "S-2",
+        "study_name": "Study Two",
+        "target_condition": None,
+        "protocol_type": None,
+        "description": None,
+        "modalities": "clinical",
+        "n_participants": 1,
+        "n_cases": None,
+        "n_controls": None,
+        "files": [],
+    }
 
     act_as(users.intern)
     assert client.get("/api/studies").json() == [
-        {"study_id": "S-1", "study_name": "S-1", "n_participants": 0, "modalities": "clinical"},
-        {"study_id": "S-2", "study_name": "Study Two", "n_participants": 1, "modalities": "clinical"},
+        {
+            "study_id": "S-1",
+            "study_name": "S-1",
+            "target_condition": "Ovarian cancer",
+            "protocol_type": "case-control",
+            "description": None,
+            "modalities": "clinical",
+            "n_participants": None,
+            "n_cases": 1,
+            "n_controls": 1,
+            "files": [{"file_name": "serum.xlsx", "asset_type": "tabular", "size_bytes": None}],
+        },
+        s2,
     ]
 
     act_as(users.researcher)
     assert client.get("/api/studies").json() == [
-        {"study_id": "S-1", "study_name": "Study One", "n_participants": 2, "modalities": "clinical, luminex"},
+        {
+            "study_id": "S-1",
+            "study_name": "Study One",
+            "target_condition": "Ovarian cancer",
+            "protocol_type": "case-control",
+            "description": "Serum biomarkers",
+            "modalities": "clinical, luminex",
+            "n_participants": 2,
+            "n_cases": 1,
+            "n_controls": 1,
+            "files": [{"file_name": "serum.xlsx", "asset_type": "tabular", "size_bytes": 2048}],
+        },
     ]
 
     act_as(users.admin)
     assert (
         client.put(
             "/api/admin/studies/S-1/fields",
-            json={"fields": [{"key": "column:catalog.studies.modalities", "level": 3}]},
+            json={
+                "fields": [
+                    {"key": "column:catalog.studies.modalities", "level": 3},
+                    {"key": "column:catalog.data_files.file_name", "level": 3},
+                ]
+            },
         ).status_code
         == 200
     )
     act_as(users.intern)
     s1 = {s["study_id"]: s for s in client.get("/api/studies").json()}["S-1"]
-    assert s1["modalities"] == ""
+    assert (s1["modalities"], s1["files"]) == ("", [])
 
 
 def test_scope_for_computes_visible_local_concepts(session, users, tmp_path):
@@ -585,9 +633,7 @@ def test_modality_fields_include_metadata_trim_values_and_reject_combined_keys(
             == 200
         )
         act_as(users.intern)
-        assert client.get("/api/studies").json() == [
-            {"study_id": "S-1", "study_name": "Study One", "n_participants": 2, "modalities": "clinical"},
-        ]
+        assert [(s["study_id"], s["modalities"]) for s in client.get("/api/studies").json()] == [("S-1", "clinical")]
     finally:
         if state._warehouse is not None:
             state._warehouse.con.close()

@@ -10,7 +10,6 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
-from ..access import AccessScope
 from ..auth.security import cipher
 from ..db.session import get_engine
 from ..engine import Warehouse
@@ -19,6 +18,7 @@ from .access import router as access_router
 from .analyses import router as analyses_router
 from .auth import require_user
 from .auth import router as auth_router
+from .catalog import visible_studies
 from .contracts import HealthResponse, Study
 from .deps import Scope, get_warehouse
 from .maintenance import MaintenanceActive, in_service, maintenance
@@ -68,42 +68,14 @@ def health() -> HealthResponse:
     return HealthResponse(status="ok")
 
 
-def _visible_modalities(scope: AccessScope, study_id: str, raw: str) -> str:
-    if not scope.allows(study_id, column="catalog.studies.modalities"):
-        return ""
-    return ", ".join(m for part in raw.split(",") if (m := part.strip()) and scope.allows(study_id, modality=m))
-
-
 @app.get(
     "/api/studies",
     dependencies=[Depends(require_user), Depends(in_service)],
     responses={503: {"description": "Warehouse unavailable"}},
 )
 def list_studies(warehouse: Annotated[Warehouse, Depends(get_warehouse)], scope: Scope) -> list[Study]:
-    """List the studies that contain queryable data."""
-    frame = warehouse.query_df(
-        "SELECT study_id, study_name, coalesce(n_participants, 0) AS n_participants, "
-        "coalesce(CAST(modalities AS VARCHAR), '') AS modalities "
-        "FROM catalog.studies WHERE has_data ORDER BY study_id"
-    )
-    visible: list[Study] = []
-    for row in frame.to_dict("records"):
-        study_id = row["study_id"]
-        if not scope.allows(study_id):
-            continue
-        visible.append(
-            Study(
-                study_id=study_id,
-                study_name=row["study_name"]
-                if scope.allows(study_id, column="catalog.studies.study_name")
-                else study_id,
-                n_participants=row["n_participants"]
-                if scope.allows(study_id, column="catalog.studies.n_participants")
-                else 0,
-                modalities=_visible_modalities(scope, study_id, row["modalities"]),
-            )
-        )
-    return visible
+    """List the studies that contain queryable data, with the metadata and files the user may see."""
+    return visible_studies(warehouse, scope)
 
 
 app.include_router(analyses_router)

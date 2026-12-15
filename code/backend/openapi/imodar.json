@@ -1857,7 +1857,7 @@
     "/api/studies": {
       "get": {
         "summary": "List Studies",
-        "description": "List the studies that contain queryable data.",
+        "description": "List the studies that contain queryable data, with the metadata and files the user may see.",
         "operationId": "list_studies_api_studies_get",
         "responses": {
           "200": {
@@ -3542,23 +3542,99 @@
             "type": "string",
             "title": "Study Name"
           },
-          "n_participants": {
-            "type": "integer",
-            "title": "N Participants"
+          "target_condition": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Condition"
+          },
+          "protocol_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Protocol Type"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
           },
           "modalities": {
             "type": "string",
             "title": "Modalities"
+          },
+          "n_participants": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "N Participants"
+          },
+          "n_cases": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "N Cases"
+          },
+          "n_controls": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "N Controls"
+          },
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/StudyFile"
+            },
+            "type": "array",
+            "title": "Files"
           }
         },
         "type": "object",
         "required": [
           "study_id",
           "study_name",
+          "target_condition",
+          "protocol_type",
+          "description",
+          "modalities",
           "n_participants",
-          "modalities"
+          "n_cases",
+          "n_controls",
+          "files"
         ],
-        "title": "Study"
+        "title": "Study",
+        "description": "A study as a researcher may see it; ``None`` means unknown or hidden by their access level."
       },
       "StudyField": {
         "properties": {
@@ -3628,6 +3704,43 @@
           "fields"
         ],
         "title": "StudyFieldsResponse"
+      },
+      "StudyFile": {
+        "properties": {
+          "file_name": {
+            "type": "string",
+            "title": "File Name"
+          },
+          "asset_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Asset Type"
+          },
+          "size_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Size Bytes"
+          }
+        },
+        "type": "object",
+        "required": [
+          "file_name",
+          "asset_type",
+          "size_bytes"
+        ],
+        "title": "StudyFile"
       },
       "StudyGrantsRequest": {
         "properties": {
