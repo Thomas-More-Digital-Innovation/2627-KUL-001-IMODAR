@@ -835,3 +835,35 @@ def test_analyses_passes_scope_to_pipeline(client, users, act_as):
     act_as(users.admin)
     assert client.post("/api/analyses", json={"question": "How many participants?"}).status_code == 503
     assert stub.scopes[-1].study_ids is None
+
+
+def test_scope_reads_every_rule_from_one_snapshot(client, engine, session, users, monkeypatch):
+    # Hidden age plus a grant, then an admin revokes the grant and relaxes the level mid-read: the
+    # scope must match one committed state, never "still granted" combined with "age now visible".
+    session.add(StudyGrant(user_id=users.intern.id, study_id="S-1"))
+    session.add(StudyFieldLevel(study_id="S-1", field_key="column:omop.person.age_years", level=5))
+    session.commit()
+    real_load_levels = access_service._load_levels
+
+    def admin_changes_rules_mid_read(db, studies):
+        with Session(engine) as admin_db:
+            admin_db.execute(delete(StudyGrant).where(StudyGrant.user_id == users.intern.id))
+            admin_db.execute(delete(StudyFieldLevel))
+            admin_db.add(StudyFieldLevel(study_id="S-1", field_key="column:omop.person.age_years", level=1))
+            admin_db.commit()
+        return real_load_levels(db, studies)
+
+    monkeypatch.setattr(access_service, "_load_levels", admin_changes_rules_mid_read)
+    scope = access_service.scope_for(session, users.intern.id, main.state.warehouse())
+    session.rollback()
+
+    assert scope.study_ids == frozenset({"S-1"})
+    assert not scope.allows("S-1", column="omop.person.age_years")
+
+
+def test_scope_is_empty_for_a_suspended_user(client, session, users):
+    session.add(StudyGrant(user_id=users.intern.id, study_id="S-1"))
+    users.intern.status = UserStatus.SUSPENDED
+    session.commit()
+
+    assert access_service.scope_for(session, users.intern.id, main.state.warehouse()).study_ids == frozenset()

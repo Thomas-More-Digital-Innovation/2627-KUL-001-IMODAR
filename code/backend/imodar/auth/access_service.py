@@ -125,9 +125,19 @@ def _load_levels(db: Session, studies: list[str]) -> dict[tuple[str, str], int]:
 
 
 def scope_for(db: Session, user_id: int, warehouse: Warehouse) -> AccessScope:
-    """Everything one user may read; administrators are unrestricted, unknown users see nothing."""
+    """Everything one user may read; administrators are unrestricted, unknown or inactive users see nothing.
+
+    Every rule is read from one snapshot on a connection of its own, so a scope never combines a
+    grant read before an administrator's change with a level read after it.
+    """
+    with Session(db.get_bind()) as snapshot:
+        snapshot.connection(execution_options={"isolation_level": "REPEATABLE READ"})
+        return _scope(snapshot, user_id, warehouse)
+
+
+def _scope(db: Session, user_id: int, warehouse: Warehouse) -> AccessScope:
     user = db.get(User, user_id)
-    if user is None:
+    if user is None or user.status is not UserStatus.ACTIVE:
         return AccessScope(studies=(), visible_local_concepts=frozenset())
     if user.role is Role.ADMIN:
         return AccessScope.unrestricted()

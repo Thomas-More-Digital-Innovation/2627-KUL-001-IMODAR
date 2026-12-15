@@ -20,6 +20,7 @@ from imodar.db.models import (
     StudyGrant,
     StudyImport,
     User,
+    UserStatus,
     VocabularyLoad,
 )
 from imodar.db.session import get_session
@@ -45,7 +46,7 @@ class SyncRunner:
 
 @pytest.fixture
 def admin(session):
-    user = User(email="admin@example.com", full_name="Admin", role=Role.ADMIN)
+    user = User(email="admin@example.com", full_name="Admin", role=Role.ADMIN, status=UserStatus.ACTIVE)
     session.add(user)
     session.commit()
     return Principal(user.id, 0, user.email, user.full_name, Role.ADMIN)
