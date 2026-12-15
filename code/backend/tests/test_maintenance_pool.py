@@ -15,7 +15,7 @@ from sqlalchemy import delete
 
 from imodar import config
 from imodar.access import AccessScope
-from imodar.api import main, studies, warehouse_state
+from imodar.api import analyses, deps, studies, warehouse_state
 from imodar.api.auth import Principal, require_user
 from imodar.api.main import app
 from imodar.api.maintenance import maintenance
@@ -57,6 +57,11 @@ async def _wait_until(predicate: Callable[[], bool], *, timeout: float = 5.0) ->
         await asyncio.sleep(0.01)
 
 
+class _NoDatabase:
+    def rollback(self) -> None:
+        pass
+
+
 @pytest.mark.anyio
 @pytest.mark.parametrize(
     ("endpoint", "url"),
@@ -85,10 +90,11 @@ async def test_concurrent_deletes_do_not_starve_inflight_analysis(endpoint, url,
         monkeypatch.setattr(service, "discard", blocking_writer)
 
     app.dependency_overrides[require_user] = lambda: _ADMIN
-    app.dependency_overrides[main.get_pipeline] = lambda: pipeline
-    app.dependency_overrides[main._pinned_pipeline] = lambda: pipeline
-    app.dependency_overrides[main.get_scope] = AccessScope.unrestricted
-    app.dependency_overrides[get_session] = lambda: object()
+    app.dependency_overrides[deps.get_pipeline] = lambda: pipeline
+    app.dependency_overrides[deps.pinned_pipeline] = lambda: pipeline
+    app.dependency_overrides[deps.get_scope] = AccessScope.unrestricted
+    app.dependency_overrides[get_session] = _NoDatabase
+    monkeypatch.setattr(analyses, "_append_turn", lambda *_args: 1)
 
     limiter = anyio.to_thread.current_default_thread_limiter()
     previous_tokens = limiter.total_tokens

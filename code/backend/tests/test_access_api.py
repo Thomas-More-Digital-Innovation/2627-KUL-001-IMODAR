@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 
 from imodar import config
 from imodar.access import LOCAL_CONCEPT_BASE
-from imodar.api import main, studies
+from imodar.api import deps, studies
 from imodar.api.auth import Principal, require_user
 from imodar.api.main import app
 from imodar.api.warehouse_state import WarehouseState
@@ -103,7 +103,7 @@ def client(session, users, tmp_path, monkeypatch, act_as):
     monkeypatch.setattr(config, "DB_PATH", path)
     state = WarehouseState(path)
     monkeypatch.setattr(studies, "state", state)
-    monkeypatch.setattr(main, "state", state)
+    monkeypatch.setattr(deps, "state", state)
     app.dependency_overrides[get_session] = lambda: session
     act_as(users.admin)
     yield TestClient(app)
@@ -351,7 +351,7 @@ def test_list_studies_respects_user_grants(client, users, act_as):
 
 
 def test_role_grants_and_union_with_personal_grants(client, session, users, act_as):
-    warehouse = main.state.warehouse()
+    warehouse = deps.state.warehouse()
 
     assert client.put("/api/admin/role-studies/intern", json={"study_ids": ["S-1"]}).status_code == 200
 
@@ -553,7 +553,7 @@ def test_modality_fields_include_metadata_trim_values_and_reject_combined_keys(
 
     state = WarehouseState(path)
     monkeypatch.setattr(studies, "state", state)
-    monkeypatch.setattr(main, "state", state)
+    monkeypatch.setattr(deps, "state", state)
     try:
         # S-1 gets metadata-only 'imaging' (trimmed) plus split/trimmed coverage modalities, no combined keys.
         s1_response = client.get("/api/admin/studies/S-1/fields")
@@ -823,7 +823,7 @@ def test_analyses_passes_scope_to_pipeline(client, users, act_as):
     assert client.put(f"/api/admin/users/{users.intern.id}/studies", json={"study_ids": ["S-1"]}).status_code == 200
 
     stub = RecordingPipeline()
-    app.dependency_overrides[main.get_pipeline] = lambda: stub
+    app.dependency_overrides[deps.get_pipeline] = lambda: stub
 
     act_as(users.intern)
     assert client.post("/api/analyses", json={"question": "How many participants?"}).status_code == 503
@@ -854,7 +854,7 @@ def test_scope_reads_every_rule_from_one_snapshot(client, engine, session, users
         return real_load_levels(db, studies)
 
     monkeypatch.setattr(access_service, "_load_levels", admin_changes_rules_mid_read)
-    scope = access_service.scope_for(session, users.intern.id, main.state.warehouse())
+    scope = access_service.scope_for(session, users.intern.id, deps.state.warehouse())
     session.rollback()
 
     assert scope.study_ids == frozenset({"S-1"})
@@ -866,4 +866,4 @@ def test_scope_is_empty_for_a_suspended_user(client, session, users):
     users.intern.status = UserStatus.SUSPENDED
     session.commit()
 
-    assert access_service.scope_for(session, users.intern.id, main.state.warehouse()).study_ids == frozenset()
+    assert access_service.scope_for(session, users.intern.id, deps.state.warehouse()).study_ids == frozenset()

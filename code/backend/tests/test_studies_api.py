@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import delete, select
 
 from imodar import config
-from imodar.api import main, studies, warehouse_state
+from imodar.api import deps, studies, warehouse_state
 from imodar.api.auth import Principal, require_user
 from imodar.api.main import app
 from imodar.api.warehouse_state import WarehouseState
@@ -60,7 +60,7 @@ def client(session, admin, tmp_path, monkeypatch):
     monkeypatch.setattr(config, "SOURCES_DIR", tmp_path / "sources")
     monkeypatch.setattr(config, "VOCABULARY_DIR", tmp_path / "vocabularies")
     state = WarehouseState(warehouse)
-    monkeypatch.setattr(main, "state", state)
+    monkeypatch.setattr(deps, "state", state)
     monkeypatch.setattr(studies, "state", state)
     monkeypatch.setattr(warehouse_state, "state", state)
     app.dependency_overrides[get_session] = lambda: session

@@ -1,11 +1,11 @@
 <script lang="ts">
-  import type { AnalysisResponse } from '#lib/api/client.ts';
+  import type { AnalysisResult } from '#lib/api/client.ts';
   import Card from './Card.svelte';
   import Graphs from './Graphs.svelte';
   import Markdown from './Markdown.svelte';
   import QuestionBubble from './QuestionBubble.svelte';
   import { downloadCsv } from '#lib/csv.ts';
-  let { result }: { result: AnalysisResponse } = $props();
+  let { result }: { result: AnalysisResult } = $props();
   const label = 'text-[12.7px] tracking-[0.6px] text-muted uppercase';
   const stats = $derived(
     result.table

@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import delete
 
 from imodar import config
-from imodar.api import main, studies, warehouse_state
+from imodar.api import deps, studies, warehouse_state
 from imodar.api.auth import Principal, require_user
 from imodar.api.main import app
 from imodar.api.maintenance import MAINTENANCE_DETAIL, Maintenance, MaintenanceActive, maintenance
@@ -216,7 +216,7 @@ def test_gated_endpoints_return_503_during_maintenance_and_recover(session, tmp_
     monkeypatch.setattr(config, "DB_PATH", path)
     monkeypatch.setattr(warehouse_state, "Pipeline", _StubPipeline)
     local_state = WarehouseState(path)
-    monkeypatch.setattr(main, "state", local_state)
+    monkeypatch.setattr(deps, "state", local_state)
     monkeypatch.setattr(studies, "state", local_state)
 
     admin = User(email="maint-admin@example.com", full_name="Admin", role=Role.ADMIN, status=UserStatus.ACTIVE)
@@ -265,6 +265,8 @@ def test_gated_endpoints_return_503_during_maintenance_and_recover(session, tmp_
             response = client.request(method, url, json=body)
             assert response.status_code == 503, (method, url, response.status_code, response.text)
             assert response.json() == {"detail": MAINTENANCE_DETAIL}
+        # A saved analysis is gated before its ownership is checked.
+        assert client.get("/api/analyses/0").status_code == 503
 
         # in_service runs before warehouse pinning and pipeline/scope setup.
         assert pipeline_calls == 0
@@ -275,6 +277,7 @@ def test_gated_endpoints_return_503_during_maintenance_and_recover(session, tmp_
         for method, url, body in calls:
             response = client.request(method, url, json=body)
             assert response.status_code == 200, (method, url, response.status_code, response.text)
+        assert client.get("/api/analyses/0").status_code == 404
         assert pipeline_calls == 1
     finally:
         release.set()
@@ -432,7 +435,7 @@ def test_study_deletion_runs_inside_exclusive(session, tmp_path, monkeypatch):
     local_state = WarehouseState(warehouse)
     monkeypatch.setattr(warehouse_state, "state", local_state)
     monkeypatch.setattr(studies, "state", local_state)
-    monkeypatch.setattr(main, "state", local_state)
+    monkeypatch.setattr(deps, "state", local_state)
 
     admin = User(email="del-admin@example.com", full_name="Admin", role=Role.ADMIN, status=UserStatus.ACTIVE)
     session.add(admin)
