@@ -21,7 +21,7 @@ from .access import router as access_router
 from .auth import CurrentPrincipal, require_user
 from .auth import router as auth_router
 from .contracts import AnalysisRequest, AnalysisResponse, HealthResponse, Study
-from .maintenance import in_service
+from .maintenance import MaintenanceActive, in_service, maintenance
 from .mapping import to_response, to_turns
 from .mappings import router as mappings_router
 from .studies import router as studies_router
@@ -40,6 +40,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
             vocabulary_service.recover(db)
     except OperationalError:
         logger.exception("Could not recover interrupted study imports")
+        maintenance.halt("Startup recovery could not verify the warehouse access rules.")
     yield
 
 
@@ -49,6 +50,12 @@ app.include_router(access_router)
 app.include_router(studies_router)
 app.include_router(mappings_router)
 app.include_router(vocabularies_router)
+
+
+@app.exception_handler(MaintenanceActive)
+def maintenance_unavailable(_: Request, error: MaintenanceActive) -> JSONResponse:
+    """Refuse writes while warehouse recovery is required."""
+    return JSONResponse(status_code=503, content={"detail": str(error)})
 
 
 @app.exception_handler(OperationalError)

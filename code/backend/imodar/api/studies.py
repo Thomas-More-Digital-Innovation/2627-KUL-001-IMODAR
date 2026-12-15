@@ -29,6 +29,7 @@ from .contracts import (
     StudyImportResponse,
     UploadedFile,
 )
+from .maintenance import run_exclusive_work
 from .runner import ImportRunner, get_runner, to_http
 from .warehouse_state import state
 
@@ -104,19 +105,19 @@ def list_admin_studies(db: Db) -> list[AdminStudy]:
 
 
 @router.delete("/studies/{study_id}", status_code=204)
-def delete_study(
+async def delete_study(
     study_id: Annotated[str, PathParam(pattern=STUDY_ID_PATTERN)],
     db: Db,
     import_runner: Annotated[ImportRunner, Depends(get_runner)],
 ) -> None:
     """Permanently remove a study from the warehouse, with its import and uploaded files."""
     try:
-        reloaded = service.delete_study(db, study_id)
+        reloaded = await run_exclusive_work(service.delete_study, db, study_id)
     except IngestError as error:
         raise to_http(error) from None
     # Reopening again here, outside the maintenance gate, could install an older snapshot over a newer one.
     if reloaded is not None:
-        import_runner.reindex(reloaded)
+        import_runner.reindex()
 
 
 @router.post("/study-imports", status_code=201)
@@ -134,11 +135,15 @@ def get_study_import(import_id: int, db: Db) -> StudyImportResponse:
     return _response(load_import(db, import_id))
 
 
+def _discard(db: Session, import_id: int) -> None:
+    service.discard(db, load_import(db, import_id))
+
+
 @router.delete("/study-imports/{import_id}", status_code=204)
-def discard_study_import(import_id: int, db: Db) -> None:
+async def discard_study_import(import_id: int, db: Db) -> None:
     """Discard an import that never reached the warehouse, with its uploaded files."""
     try:
-        service.discard(db, load_import(db, import_id))
+        await run_exclusive_work(_discard, db, import_id)
     except IngestError as error:
         raise to_http(error) from None
 

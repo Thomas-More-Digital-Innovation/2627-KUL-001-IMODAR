@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import tempfile
 import zipfile
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
@@ -122,8 +123,13 @@ def _replace(con: duckdb.DuckDBPyConnection, table: str, key: str, incoming: str
     setattr(report, report_field, con.execute(f"SELECT count(*) FROM {incoming}").fetchall()[0][0])
 
 
-def load_vocabularies(archive: Path, warehouse: Path) -> VocabularyReport:
-    """Upsert the Athena concepts; earlier PoC concepts that clash are merged or renumbered first."""
+def load_vocabularies(
+    archive: Path, warehouse: Path, commit: Callable[[VocabularyReport, str], None] | None = None
+) -> VocabularyReport:
+    """Upsert the Athena concepts; earlier PoC concepts that clash are merged or renumbered first.
+
+    ``commit`` receives the report, including renumbered concepts, with the staged version (see ``rewrite``).
+    """
     report = VocabularyReport()
     with tempfile.TemporaryDirectory(dir=warehouse.parent, prefix=".athena-") as scratch:
         files = _extract(archive, Path(scratch))
@@ -154,7 +160,12 @@ def load_vocabularies(archive: Path, warehouse: Path) -> VocabularyReport:
                     con.execute("SELECT vocabulary_id, vocabulary_version FROM incoming_vocabulary").fetchall()
                 )
 
-        rewrite(warehouse, change, lambda path: _verify(path, report.concepts))
+        rewrite(
+            warehouse,
+            change,
+            lambda path: _verify(path, report.concepts),
+            None if commit is None else lambda version: commit(report, version),
+        )
     return report
 
 

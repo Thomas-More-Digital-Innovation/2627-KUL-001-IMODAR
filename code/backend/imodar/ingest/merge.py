@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import logging
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
@@ -204,8 +204,8 @@ def _number(con: duckdb.DuckDBPyConnection, table: str, rows: list[dict]) -> lis
     return [{**row, key: start + i} for i, row in enumerate(rows, 1)]
 
 
-def write_study(parsed: ParsedStudy, warehouse: Path) -> None:
-    """Add the parsed study to a copy of the warehouse, verify it, and swap it in."""
+def write_study(parsed: ParsedStudy, warehouse: Path, commit: Callable[[str], None] | None = None) -> None:
+    """Add the parsed study to a copy of the warehouse, verify it, and swap it in; ``commit`` as in ``rewrite``."""
     if parsed.error_count:
         first = next(entry for entry in parsed.log if entry.level == "ERROR")
         where = " › ".join(part for part in (first.file_name, first.item) if part)
@@ -220,7 +220,7 @@ def write_study(parsed: ParsedStudy, warehouse: Path) -> None:
             raise IngestError(EXISTS.format(study_id=study_id))
         _write_rows(con, parsed)
 
-    rewrite(warehouse, change, lambda path: count_persons(path, study_id) == len(parsed.context.persons))
+    rewrite(warehouse, change, lambda path: count_persons(path, study_id) == len(parsed.context.persons), commit)
 
 
 def _write_rows(con: duckdb.DuckDBPyConnection, parsed: ParsedStudy) -> None:

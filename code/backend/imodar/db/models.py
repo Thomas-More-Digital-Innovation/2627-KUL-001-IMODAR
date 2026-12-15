@@ -251,3 +251,16 @@ class StudyFieldLevel(Base):
     study_id: Mapped[str] = mapped_column(String(40))
     field_key: Mapped[str] = mapped_column(String(200))
     level: Mapped[int]
+
+
+class WarehouseGeneration(Base):
+    """The warehouse version the access rules were last committed with; startup recovery publishes it."""
+
+    __tablename__ = "warehouse_generations"
+
+    # The configured warehouse path, so a test or relocated warehouse never adopts another one's version.
+    warehouse: Mapped[str] = mapped_column(String(1024), primary_key=True)
+    version: Mapped[str] = mapped_column(String(255))
+    committed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )

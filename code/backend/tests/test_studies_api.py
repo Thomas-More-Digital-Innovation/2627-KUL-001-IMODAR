@@ -36,7 +36,7 @@ class SyncRunner:
     def submit(self, import_id):
         service.run(import_id, lambda: studies.state.reload() is not None)
 
-    def reindex(self, warehouse):
+    def reindex(self):
         SyncRunner.refreshed += 1
 
     def load_vocabulary(self, load_id):

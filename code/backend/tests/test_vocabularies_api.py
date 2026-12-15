@@ -7,8 +7,9 @@ from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from imodar import config
+from imodar.api import maintenance as maintenance_gate
 from imodar.api import studies
-from imodar.api.maintenance import maintenance
+from imodar.api.maintenance import Maintenance, maintenance
 from imodar.auth import access_service
 from imodar.db.models import ImportStatus, StudyFieldLevel, VocabularyLoad
 from imodar.db.session import get_engine
@@ -121,11 +122,14 @@ def test_run_load_remaps_commits_and_swaps_inside_exclusive_then_reindexes_outsi
 
     monkeypatch.setattr(maintenance, "exclusive", tracking_exclusive)
     monkeypatch.setattr(vocabulary_service, "ensure_warehouse", lambda: events.append("ensure"))
-    monkeypatch.setattr(
-        vocabulary_service,
-        "load_vocabularies",
-        lambda _a, _p: (events.append("load"), report)[1],
-    )
+
+    def fake_load(_a, _p, *, commit):
+        events.append("load")
+        commit(report, "staged.duckdb")
+        return report
+
+    monkeypatch.setattr(vocabulary_service, "load_vocabularies", fake_load)
+    monkeypatch.setattr(vocabulary_service.generation, "commit", lambda db, _p, _v: db.commit())
     monkeypatch.setattr(
         vocabulary_service, "remap_imports", lambda _db, moved, commit=True: events.append(f"remap_imports:{commit}")
     )
@@ -179,7 +183,7 @@ def test_run_load_remaps_commits_and_swaps_inside_exclusive_then_reindexes_outsi
         session.commit()
 
 
-def test_run_load_records_unindexed_when_swap_fails(session, tmp_path, monkeypatch):
+def test_run_load_halts_queries_when_swap_fails(session, tmp_path, monkeypatch):
     monkeypatch.setattr(config, "VOCABULARY_DIR", tmp_path)
     (tmp_path / "vocab.zip").write_bytes(b"zip")
     load = VocabularyLoad(file_name="vocab.zip", stored_name="vocab.zip", size_bytes=3)
@@ -195,7 +199,15 @@ def test_run_load_records_unindexed_when_swap_fails(session, tmp_path, monkeypat
         return True
 
     monkeypatch.setattr(vocabulary_service, "ensure_warehouse", lambda: None)
-    monkeypatch.setattr(vocabulary_service, "load_vocabularies", lambda _a, _p: report)
+    gate = Maintenance()
+    monkeypatch.setattr(maintenance_gate, "maintenance", gate)
+
+    def fake_load(_a, _p, *, commit):
+        commit(report, "staged.duckdb")
+        return report
+
+    monkeypatch.setattr(vocabulary_service, "load_vocabularies", fake_load)
+    monkeypatch.setattr(vocabulary_service.generation, "commit", lambda db, _p, _v: db.commit())
     monkeypatch.setattr(vocabulary_service, "remap_imports", lambda _db, _moved, commit=True: None)
     monkeypatch.setattr(access_service, "remap_concept_levels", lambda _db, _moved: None)
 
@@ -209,8 +221,8 @@ def test_run_load_records_unindexed_when_swap_fails(session, tmp_path, monkeypat
         session.expire_all()
         finished = session.get(VocabularyLoad, load.id)
         assert finished is not None
-        assert finished.status is ImportStatus.SUCCEEDED
-        assert finished.summary["terminology_indexed"] is False
+        assert finished.status is ImportStatus.RUNNING
+        assert gate.halted
     finally:
         session.execute(delete(VocabularyLoad).where(VocabularyLoad.id == load.id))
         session.commit()

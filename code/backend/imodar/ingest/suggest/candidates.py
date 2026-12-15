@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal, Protocol
 
@@ -176,7 +177,11 @@ class QdrantCandidates:
         return sorted(best.items(), key=lambda item: item[1], reverse=True)[:k]
 
 
-def build_candidate_index(warehouse: Warehouse) -> int:
+def build_candidate_index(
+    warehouse: Warehouse,
+    *,
+    still_current: Callable[[], bool] | None = None,
+) -> int:
     """Embed the standard concepts mappings are suggested from; runs after a vocabulary load."""
     frame = warehouse.query_df(
         "SELECT concept_id, concept_name, domain_id FROM omop.concept "
@@ -188,4 +193,4 @@ def build_candidate_index(warehouse: Warehouse) -> int:
         {"text": row["concept_name"], "payload": {"concept_id": int(row["concept_id"]), "domain_id": row["domain_id"]}}
         for row in frame.to_dict("records")
     ]
-    return QdrantCandidates().store.rebuild(items)
+    return QdrantCandidates().store.rebuild(items, still_current=still_current)

@@ -18,14 +18,14 @@ from ..auth import access_service
 from ..db.models import ImportStatus, StudyImport, StudyImportFile
 from ..db.session import get_engine
 from ..engine import Warehouse, open_read_only
-from . import storage
+from . import generation, storage
 from .importers import get_importer, importers
 from .manifest import StudyManifest, StudyMetadata
 from .memory import value_memory
 from .merge import EXISTS, ParsedStudy, SourceFile, create_empty, parse_study, write_study
 from .remap import remap_options
+from .rewrite import Unsettled
 from .rewrite import delete_study as delete_from_warehouse
-from .rewrite import prune
 from .values import IngestError
 
 logger = logging.getLogger(__name__)
@@ -159,6 +159,17 @@ def _summary(parsed: ParsedStudy) -> dict:
     }
 
 
+def reload_committed(after_write: Callable[[], Any]) -> Any:
+    """Keep queries paused if committed rules cannot be paired with the newly published warehouse."""
+    try:
+        reloaded = after_write()
+        if not reloaded:
+            raise RuntimeError("No warehouse returned by reload")
+        return reloaded
+    except Exception as error:
+        raise Unsettled("The committed warehouse could not be opened; restart the API to recover.") from error
+
+
 def run_reindex(reindex: Callable[[Any], bool] | None, reloaded: Any, label: str) -> bool:
     """Run an optional post-swap reindex callback outside the maintenance gate."""
     if reindex is None:
@@ -188,15 +199,18 @@ def run(
         try:
             parsed = dry_run(study_import)
             with maintenance_gate.maintenance.exclusive():
-                write_study(parsed, config.DB_PATH)
                 summary = _summary(parsed)
-                study_import.summary = summary
-                db.commit()
-                try:
-                    reloaded = after_write()
-                except Exception:
-                    logger.exception("Reloading after import %s failed", import_id)
-                    reloaded = False
+
+                def commit_version(version: str) -> None:
+                    study_import.summary = summary
+                    generation.commit(db, config.DB_PATH, version)
+
+                write_study(parsed, config.DB_PATH, commit=commit_version)
+                reloaded = reload_committed(after_write)
+        except Unsettled:
+            logger.exception("Warehouse switch requires startup recovery")
+            db.rollback()
+            return
         except IngestError as error:
             db.rollback()
             _finish(db, study_import, ImportStatus.FAILED, error=str(error)[:2000])
@@ -257,18 +271,23 @@ def delete_study(db: Session, study_id: str) -> Warehouse | None:
             raise NotFound(f"Study {study_id} not found.")
         if study_import is not None and study_import.status in (ImportStatus.QUEUED, ImportStatus.RUNNING):
             raise Conflict(f"Study {study_id} is being imported; wait for it to finish.")
+
+        def commit_delete(removed: list[int], version: str | None = None) -> None:
+            if study_import is not None:
+                db.delete(study_import)
+            access_service.delete_study_access(db, study_id)
+            remap_imports(db, dict.fromkeys(removed), commit=False)
+            if version is None:
+                db.commit()
+            else:
+                generation.commit(db, config.DB_PATH, version)
+
         if in_warehouse:
             created = (study_import.summary or {}).get("created_concepts", []) if study_import else []
-            removed = delete_from_warehouse(study_id, config.DB_PATH, created)
+            delete_from_warehouse(study_id, config.DB_PATH, created, commit=commit_delete)
+            reloaded = reload_committed(warehouse_state.state.reload)
         else:
-            removed = []
-        if study_import is not None:
-            db.delete(study_import)
-        access_service.delete_study_access(db, study_id)
-        remap_imports(db, dict.fromkeys(removed), commit=False)
-        db.commit()
-        if in_warehouse:
-            reloaded = warehouse_state.state.reload()
+            commit_delete([])
     storage.discard_study(study_id)
     return reloaded
 
@@ -298,15 +317,19 @@ def remap_imports(db: Session, moved: dict[int, int | None], *, commit: bool = T
 
 def recover(db: Session) -> None:
     """After a restart nothing is running any more; half-written versions are useless."""
-    if config.DB_PATH.exists():
-        prune(config.DB_PATH)
+    generation.recover(db, config.DB_PATH)
     stuck = db.scalars(
         select(StudyImport).where(StudyImport.status.in_([ImportStatus.QUEUED, ImportStatus.RUNNING]))
     ).all()
     imported = warehouse_study_ids()
     for study_import in stuck:
         if study_import.study_id in imported:  # The swap happened just before the restart.
-            _finish(db, study_import, ImportStatus.SUCCEEDED)
+            _finish(
+                db,
+                study_import,
+                ImportStatus.SUCCEEDED,
+                summary={**(study_import.summary or {}), "terminology_indexed": False},
+            )
         else:
             _finish(
                 db, study_import, ImportStatus.FAILED, error="The import was interrupted by a restart; run it again."

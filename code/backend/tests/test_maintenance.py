@@ -392,9 +392,9 @@ def test_study_import_runs_apply_inside_exclusive_and_reindex_outside(session, t
         events.append("dry_run")
         return real_dry_run(study_import)
 
-    def recording_write(parsed, db_path):
+    def recording_write(parsed, db_path, **kwargs):
         events.append("write_study")
-        return real_write(parsed, db_path)
+        return real_write(parsed, db_path, **kwargs)
 
     monkeypatch.setattr(maintenance, "exclusive", recording_exclusive)
     monkeypatch.setattr(service, "dry_run", recording_dry_run)
@@ -467,7 +467,7 @@ def test_study_deletion_runs_inside_exclusive(session, tmp_path, monkeypatch):
         return real_reload()
 
     class _RecordingRunner:
-        def reindex(self, _wh) -> None:
+        def reindex(self) -> None:
             events.append("reindex")
 
     monkeypatch.setattr(maintenance, "exclusive", recording_exclusive)
