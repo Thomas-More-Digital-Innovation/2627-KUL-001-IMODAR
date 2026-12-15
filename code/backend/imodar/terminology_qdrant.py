@@ -6,6 +6,7 @@ import base64
 import logging
 import time
 from collections import deque
+from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Any
 
@@ -19,6 +20,10 @@ from .engine import Warehouse
 
 logger = logging.getLogger(__name__)
 VECTOR_DIM = config.EMBEDDING_DIM
+
+
+class Superseded(Exception):
+    """The warehouse changed while indexing; a newer reindex is responsible."""
 
 
 def _decode_vector(raw: list[float] | str, target_dim: int) -> list[float]:
@@ -158,7 +163,13 @@ class QdrantConceptStore:
             raise ValueError(f"No vector returned for: {text}")
         return vectors[0]
 
-    def index_warehouse(self, wh: Warehouse, batch_size: int = config.EMBEDDING_BATCH_SIZE) -> int:
+    def index_warehouse(
+        self,
+        wh: Warehouse,
+        batch_size: int = config.EMBEDDING_BATCH_SIZE,
+        *,
+        still_current: Callable[[], bool] | None = None,
+    ) -> int:
         """Indexes concepts, synonyms, and categorical values from DuckDB into Qdrant."""
         t0 = time.time()
         print(
@@ -322,7 +333,7 @@ class QdrantConceptStore:
                 seen.add(k)
                 deduped.append(it)
 
-        total_points = self.rebuild(deduped, batch_size)
+        total_points = self.rebuild(deduped, batch_size, still_current=still_current)
         elapsed = time.time() - t0
         print(f"Indexed {total_points} points into Qdrant in {elapsed:.1f}s.")
         return total_points
@@ -332,6 +343,8 @@ class QdrantConceptStore:
         items: list[dict[str, Any]],
         batch_size: int = config.EMBEDDING_BATCH_SIZE,
         concurrency: int = config.EMBEDDING_CONCURRENCY,
+        *,
+        still_current: Callable[[], bool] | None = None,
     ) -> int:
         """Index ``{"text", "payload"}`` items into a new collection, then point the alias at it.
 
@@ -341,6 +354,8 @@ class QdrantConceptStore:
         self._create(target)
         try:
             total = self._fill(target, items, batch_size, concurrency=concurrency)
+            if still_current is not None and not still_current():
+                raise Superseded()
             self._publish(target)
         except Exception:
             self.client.delete_collection(target)

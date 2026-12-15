@@ -19,15 +19,18 @@ class WarehouseState:
         self._warehouse: Warehouse | None = None
         self._pipeline: Pipeline | None = None
 
+    def _open_warehouse(self) -> Warehouse:
+        if self._warehouse is None:
+            self._warehouse = Warehouse(self.path or config.DB_PATH)
+        return self._warehouse
+
     def warehouse(self) -> Warehouse:
         with self._lock:
-            if self._warehouse is None:
-                self._warehouse = Warehouse(self.path or config.DB_PATH)
-            return self._warehouse
+            return self._open_warehouse()
 
     def pipeline(self) -> Pipeline:
-        warehouse = self.warehouse()
         with self._lock:
+            warehouse = self._open_warehouse()
             # Built under the lock so concurrent first requests do not each start a Qdrant index.
             if self._pipeline is None or self._pipeline.wh is not warehouse:
                 self._pipeline = Pipeline(wh=warehouse)

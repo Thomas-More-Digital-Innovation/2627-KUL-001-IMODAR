@@ -5,17 +5,20 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 from datetime import UTC, datetime
-from typing import BinaryIO
+from typing import Any, BinaryIO
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .. import config
+from ..api import maintenance as maintenance_gate
+from ..auth import access_service
 from ..db.models import ImportStatus, VocabularyLoad
 from ..db.session import get_engine
 from ..engine import open_read_only
-from . import storage
-from .service import ensure_warehouse, remap_imports
+from . import generation, storage
+from .rewrite import Unsettled
+from .service import ensure_warehouse, reload_committed, remap_imports, run_reindex
 from .values import IngestError
 from .vocabulary import load_vocabularies
 
@@ -59,8 +62,13 @@ def loaded_vocabularies() -> list[dict]:
     return [{"vocabulary_id": r[0], "version": r[1], "concepts": r[2]} for r in rows]
 
 
-def run_load(load_id: int, after_write: Callable[[], bool]) -> None:
-    """Load a queued upload; ``after_write`` reloads the warehouse and rebuilds the search index."""
+def run_load(
+    load_id: int,
+    after_write: Callable[[], Any],
+    *,
+    reindex: Callable[[Any], bool] | None = None,
+) -> None:
+    """Load a queued upload; ``after_write`` swaps the warehouse and optional ``reindex`` runs afterwards."""
     with Session(get_engine()) as db:
         load = db.get(VocabularyLoad, load_id)
         if load is None or load.status is not ImportStatus.QUEUED:
@@ -69,26 +77,42 @@ def run_load(load_id: int, after_write: Callable[[], bool]) -> None:
         db.commit()
         archive = config.VOCABULARY_DIR / (load.stored_name or "")
         try:
-            ensure_warehouse()
-            report = load_vocabularies(archive, config.DB_PATH)
+            with maintenance_gate.maintenance.exclusive():
+
+                def commit_version(report, version: str) -> None:
+                    remap_imports(db, report.remapped, commit=False)
+                    access_service.remap_concept_levels(db, report.remapped)
+                    load.summary = report.summary()
+                    generation.commit(db, config.DB_PATH, version)
+
+                try:
+                    ensure_warehouse()
+                    report = load_vocabularies(archive, config.DB_PATH, commit=commit_version)
+                finally:
+                    try:
+                        archive.unlink(missing_ok=True)
+                    except OSError:
+                        logger.exception("Could not remove vocabulary upload after load %s", load_id)
+                    load.stored_name = None
+                reloaded = reload_committed(after_write)
+                summary = report.summary()
+        except Unsettled:
+            logger.exception("Warehouse switch requires startup recovery")
+            db.rollback()
+            return
         except IngestError as error:
+            db.rollback()
+            load.stored_name = None
             _finish(db, load, ImportStatus.FAILED, error=str(error)[:2000])
             return
         except Exception:
             logger.exception("Vocabulary load %s failed", load_id)
+            db.rollback()
+            load.stored_name = None
             _finish(db, load, ImportStatus.FAILED, error="The load failed unexpectedly; nothing was changed.")
             return
-        finally:
-            archive.unlink(missing_ok=True)
-            load.stored_name = None
-        summary = report.summary()
-        remap_imports(db, report.remapped)
-        try:
-            summary["terminology_indexed"] = after_write()
-        except Exception:
-            logger.exception("Reloading after vocabulary load %s failed", load_id)
-            summary["terminology_indexed"] = False
-        _finish(db, load, ImportStatus.SUCCEEDED, summary=summary)
+        summary["terminology_indexed"] = run_reindex(reindex, reloaded, f"vocabulary load {load_id}")
+        _finish(db, load, ImportStatus.SUCCEEDED, summary=dict(summary))
 
 
 def _finish(db: Session, load: VocabularyLoad, status: ImportStatus, **fields) -> None:
@@ -100,10 +124,14 @@ def _finish(db: Session, load: VocabularyLoad, status: ImportStatus, **fields) -
 
 def recover(db: Session) -> None:
     """After a restart a queued or running load will never finish; its upload is useless."""
+    generation.recover(db, config.DB_PATH)
     for load in db.scalars(
         select(VocabularyLoad).where(VocabularyLoad.status.in_([ImportStatus.QUEUED, ImportStatus.RUNNING]))
     ):
         if load.stored_name:
             (config.VOCABULARY_DIR / load.stored_name).unlink(missing_ok=True)
             load.stored_name = None
-        _finish(db, load, ImportStatus.FAILED, error="The load was interrupted by a restart; upload it again.")
+        if load.summary is not None:
+            _finish(db, load, ImportStatus.SUCCEEDED, summary={**load.summary, "terminology_indexed": False})
+        else:
+            _finish(db, load, ImportStatus.FAILED, error="The load was interrupted by a restart; upload it again.")

@@ -3,19 +3,32 @@
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import Any
 
 import pandas as pd
 
-from . import config
-from .concepts import ConceptHit, ConceptIndex, Resolution, ValueHit, candidate_mentions
+from . import config, errors
+from .access import AccessScope, Schema, redact, scoped_schema
+from .concepts import (
+    ConceptHit,
+    ConceptIndex,
+    Resolution,
+    ValueHit,
+    candidate_mentions,
+    coverage_allowed,
+    local_concept_visible,
+)
 from .conversation import Turn, format_history, recent
 from .engine import ExecResult, Warehouse
 from .guard import GuardReport, validate
 from .llm import OllamaClient
 from .schema_docs import TABLES
+
+logger = logging.getLogger(__name__)
 
 PLANNER_JSON_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -70,61 +83,84 @@ class PlanResult:
     attempts: list[PlanAttempt] = field(default_factory=list)
 
 
-def format_schema_prompt(wh: Warehouse, value_profiles: dict[str, list]) -> str:
-    """Build a concise, structured markdown representation of tables, columns, and data types."""
+def format_schema_prompt(
+    schema: Schema, value_profiles: dict[str, list], study_ids: frozenset[str] | None = None
+) -> str:
+    """Build a concise, structured markdown representation of tables, columns, and data types.
+
+    Columns missing from ``schema`` are left out, so a scoped schema never shows hidden columns.
+    """
     lines: list[str] = ["### Warehouse Schema & Tables:"]
+    if study_ids is not None:
+        granted = ", ".join(f"'{s}'" for s in sorted(study_ids)) or "none"
+        lines.append(
+            f"The user may only query these studies: {granted}. Rows of other studies are never returned, "
+            "and only the columns listed below are available."
+        )
     for full_name, table_info in TABLES.items():
         schema_name, tbl_name = full_name.split(".", 1)
-        actual_cols = wh.schema.get(schema_name, {}).get(tbl_name, {})
+        actual_cols = schema.get(schema_name, {}).get(tbl_name, {})
+        if not actual_cols:
+            continue
         lines.append(f"\n#### Table: `{full_name}`")
         lines.append(f"Description: {table_info.get('doc', '')}")
         lines.append("Columns:")
         for col, doc in table_info.get("columns", {}).items():
-            dtype = actual_cols.get(col, "UNKNOWN")
+            if col not in actual_cols:
+                continue
+            dtype = actual_cols[col]
             vp = value_profiles.get(f"{full_name}.{col}")
             sample = f" [Allowed values: {', '.join(repr(v) for v in vp[:12])}]" if vp else ""
             lines.append(f"  - `{col}` ({dtype}): {doc}{sample}")
     return "\n".join(lines)
 
 
-def format_concepts_prompt(resolutions: list[Resolution]) -> str:
+def format_concepts_prompt(resolutions: list[Resolution], scope: AccessScope | None = None) -> str:
     """Render resolved semantic entities, OMOP concept IDs, value sets, and study coverage."""
-    if not resolutions:
-        return "No specific medical concepts matched automatically. You may query `omop.concept` or `catalog.concept_coverage` if needed."
+    blocks: list[str] = []
 
-    lines: list[str] = ["### Resolved Semantic Entities & Concept Mappings:"]
-    lines.append("Use these verified Concept IDs in your SQL WHERE clauses (never fabricate concept IDs):")
+    def _safe_part(prefix: str, val: Any) -> str:
+        if val is None or pd.isna(val) or not str(val).strip():
+            return ""
+        return f"{prefix}{val}"
 
     for res in resolutions:
-        lines.append(f'\nMention in question: "{res.mention}"')
-        if res.concepts:
-            for c in res.concepts:
+        concepts = [c for c in res.concepts if local_concept_visible(c.concept_id, scope)]
+        values = [v for v in res.values if local_concept_visible(v.concept_id, scope)]
+        if not concepts and not values:
+            continue
+        blocks.append(f'\nMention in question: "{res.mention}"')
+        for c in concepts:
+            parts = []
+            for cv in c.coverage:
+                if not coverage_allowed(cv.get("study_id"), c.concept_id, cv.get("modality"), scope):
+                    continue
+                m = _safe_part(", ", cv.get("modality"))
+                u = _safe_part(", unit=", cv.get("units"))
+                vt = _safe_part(", val_type=", cv.get("value_types"))
+                parts.append(
+                    f"Study {cv.get('study_id')} ({cv.get('source_table')}{m}{u}{vt}, N={cv.get('n_persons')})"
+                )
+            cov_str = "; ".join(parts) or "No recorded occurrences"
+            blocks.append(f'  - Concept ID: `{c.concept_id}` -> "{c.concept_name}" (Domain: {c.domain_id})')
+            blocks.append(f"    Coverage: {cov_str}")
+            if c.values:
+                blocks.append(f"    Available observation values: {', '.join(repr(v) for v in c.values[:10])}")
+            descendants = [d for d in c.descendants if local_concept_visible(d[0], scope)]
+            if descendants:
+                desc_str = ", ".join(f"`{d[0]}` ({d[1]})" for d in descendants[:8])
+                blocks.append(f"    Subtypes / descendants: {desc_str}")
+        for v in values:
+            blocks.append(f"  - Exact Value: column `{v.table_column}` = '{v.value}' (match score: {v.score:.0f})")
 
-                def _safe_part(prefix: str, val: Any) -> str:
-                    if val is None or pd.isna(val) or not str(val).strip():
-                        return ""
-                    return f"{prefix}{val}"
+    if not blocks:
+        return "No specific medical concepts matched automatically. You may query `omop.concept` or `catalog.concept_coverage` if needed."
 
-                parts = []
-                for cv in c.coverage:
-                    m = _safe_part(", ", cv.get("modality"))
-                    u = _safe_part(", unit=", cv.get("units"))
-                    vt = _safe_part(", val_type=", cv.get("value_types"))
-                    parts.append(
-                        f"Study {cv.get('study_id')} ({cv.get('source_table')}{m}{u}{vt}, N={cv.get('n_persons')})"
-                    )
-                cov_str = "; ".join(parts) or "No recorded occurrences"
-                lines.append(f'  - Concept ID: `{c.concept_id}` -> "{c.concept_name}" (Domain: {c.domain_id})')
-                lines.append(f"    Coverage: {cov_str}")
-                if c.values:
-                    lines.append(f"    Available observation values: {', '.join(repr(v) for v in c.values[:10])}")
-                if c.descendants:
-                    desc_str = ", ".join(f"`{d[0]}` ({d[1]})" for d in c.descendants[:8])
-                    lines.append(f"    Subtypes / descendants: {desc_str}")
-        if res.values:
-            for v in res.values:
-                lines.append(f"  - Exact Value: column `{v.table_column}` = '{v.value}' (match score: {v.score:.0f})")
-
+    lines: list[str] = [
+        "### Resolved Semantic Entities & Concept Mappings:",
+        "Use these verified Concept IDs in your SQL WHERE clauses (never fabricate concept IDs):",
+        *blocks,
+    ]
     return "\n".join(lines)
 
 
@@ -177,21 +213,48 @@ CRITICAL ARCHITECTURAL CONSTRAINTS:
 """
 
 
+def _sanitize_columns(exec_res: ExecResult, scope: AccessScope | None) -> None:
+    """Redact policy values from DuckDB result column labels while keeping labels unique."""
+    if scope is None or not scope.restricted or not exec_res.columns:
+        return
+    seen: set[str] = set()
+    labels: list[str] = []
+    for col in exec_res.columns:
+        base = redact(col, scope)
+        candidate = base
+        suffix = 2
+        while candidate in seen:
+            candidate = f"{base}_{suffix}"
+            suffix += 1
+        seen.add(candidate)
+        labels.append(candidate)
+    exec_res.columns = labels
+    if exec_res.df is not None:
+        exec_res.df.columns = labels
+
+
 class QueryPlanner:
     def __init__(self, wh: Warehouse, llm: OllamaClient, concept_index: ConceptIndex):
         self.wh = wh
         self.llm = llm
         self.concept_index = concept_index
-        self.value_profiles = wh.value_profile()
         # Looked up per query: with the standard vocabularies there are millions of concepts.
         self.known_concepts = self._existing_concepts
-        self.schema_prompt = format_schema_prompt(wh, self.value_profiles)
+        # Profiling runs a query per text column, so each scope's prompt is built once.
+        self.schema_prompt_for = lru_cache(maxsize=64)(self._schema_prompt)
+        self.schema_prompt = self.schema_prompt_for(None)
+
+    def _schema_prompt(self, scope: AccessScope | None) -> str:
+        profile = self.wh.value_profile(scope=scope)
+        return format_schema_prompt(scoped_schema(self.wh.schema, scope), profile, scope.study_ids if scope else None)
 
     def _existing_concepts(self, ids: set[int]) -> set[int]:
         frame = self.wh.query_df("SELECT concept_id FROM omop.concept WHERE concept_id IN ?", [sorted(ids)])
         return set(frame.concept_id.astype(int))
 
-    def extract_and_resolve(self, question: str, history: Sequence[Turn] = ()) -> list[Resolution]:
+    def extract_and_resolve(
+        self, question: str, history: Sequence[Turn] = (), scope: AccessScope | None = None
+    ) -> list[Resolution]:
         """Resolve mentions in the question using candidate n-grams against the concept index.
 
         A follow-up often names its entities only in the turn before ("and in women?"), so that turn's
@@ -200,7 +263,7 @@ class QueryPlanner:
         candidates = candidate_mentions(question)
         if previous := recent(history)[-1:]:
             candidates += candidate_mentions(previous[0].question)
-        resolutions = self.concept_index.resolve(candidates)
+        resolutions = self.concept_index.resolve(candidates, scope=scope)
         # Keep resolutions that actually found a concept or value
         meaningful = [r for r in resolutions if r.concepts or r.values]
         return meaningful
@@ -212,10 +275,12 @@ class QueryPlanner:
         temperature: float = 0.0,
         think: bool | None = None,
         history: Sequence[Turn] = (),
+        scope: AccessScope | None = None,
     ) -> PlanResult:
+        """Plan, validate and dry-run SQL; with a ``scope`` the model only sees, and the SQL only reads, what the user may."""
         # Step 1: Semantic Entity Resolution
-        resolutions = self.extract_and_resolve(question, history)
-        concepts_prompt = format_concepts_prompt(resolutions)
+        resolutions = self.extract_and_resolve(question, history, scope)
+        concepts_prompt = format_concepts_prompt(resolutions, scope=scope)
         earlier = format_history(history, include_sql=True)
         context = f"{earlier}\n\nCurrent follow-up question" if earlier else "User Question"
 
@@ -225,7 +290,7 @@ class QueryPlanner:
 
 {concepts_prompt}
 
-{self.schema_prompt}
+{self.schema_prompt_for(scope)}
 
 Generate a deterministic execution plan and SQL query formatted as the required JSON schema.
 """
@@ -266,7 +331,7 @@ Generate a deterministic execution plan and SQL query formatted as the required 
                 )
 
             # Step 2: AST Guardrail validation
-            guard_report = validate(query_str, self.wh.schema, self.known_concepts)
+            guard_report = validate(query_str, self.wh.schema, self.known_concepts, scope)
             attempt.guard_report = guard_report
 
             if not guard_report.ok:
@@ -280,14 +345,26 @@ Generate a deterministic execution plan and SQL query formatted as the required 
                 messages.append({"role": "user", "content": feedback})
                 continue
 
-            # Step 3: Local Dry-run / Execution Test
+            # Step 3: Local Dry-run / Execution Test (always execute the scoped SQL; never expose raw DuckDB errors)
             exec_res = self.wh.execute(guard_report.sql)
+            _sanitize_columns(exec_res, scope)
+            raw_error = exec_res.error
+            if raw_error:
+                # Log only the safe error class, never SQL or raw text that may hold participant values.
+                logger.warning(
+                    "Warehouse query failed (attempt %d/%d): %s",
+                    attempt_idx,
+                    max_attempts,
+                    errors.error_class(raw_error),
+                )
+                exec_res.error = errors.user_message(raw_error)
             attempt.exec_result = exec_res
 
-            if exec_res.error:
+            if raw_error:
+                hint = errors.retry_hint(raw_error, scope)
                 feedback = (
                     f"The SQL query passed AST syntax checks but caused a DuckDB execution error:\n"
-                    f"{exec_res.error}\n"
+                    f"{hint}\n"
                     f"Please adjust column names, types, or joins and regenerate the plan."
                 )
                 attempt.feedback_to_llm = feedback
@@ -295,14 +372,14 @@ Generate a deterministic execution plan and SQL query formatted as the required 
                 messages.append({"role": "user", "content": feedback})
                 continue
 
-            # Both guardrail and execution succeeded
+            # Both guardrail and execution succeeded; expose only the unscoped model SQL
             return PlanResult(
                 status="ok",
                 question=question,
                 resolutions=resolutions,
                 reasoning_steps=reasoning,
                 data_sources=data_sources,
-                sql=guard_report.sql,
+                sql=guard_report.model_sql,
                 guard_report=guard_report,
                 exec_result=exec_res,
                 clarification_message=None,
@@ -311,21 +388,28 @@ Generate a deterministic execution plan and SQL query formatted as the required 
 
         # Exhausted attempts
         last_attempt = attempts[-1]
-        last_err = ""
-        if last_attempt.guard_report and not last_attempt.guard_report.ok:
+        if last_attempt.exec_result and last_attempt.exec_result.error:
+            clarification_message = errors.user_message(last_attempt.exec_result.error)
+        elif last_attempt.guard_report and not last_attempt.guard_report.ok:
             last_err = "; ".join(last_attempt.guard_report.errors)
-        elif last_attempt.exec_result and last_attempt.exec_result.error:
-            last_err = last_attempt.exec_result.error
+            clarification_message = f"Query generation failed after {max_attempts} attempts. Last issue: {last_err}"
+        else:
+            clarification_message = errors.user_message(None)
 
+        failed_sql = (
+            last_attempt.guard_report.model_sql
+            if last_attempt.guard_report and last_attempt.guard_report.model_sql
+            else last_attempt.raw_response.get("query", "")
+        )
         return PlanResult(
             status="failed",
             question=question,
             resolutions=resolutions,
             reasoning_steps=last_attempt.raw_response.get("reasoning_steps", "Failed validation after retries"),
             data_sources=last_attempt.raw_response.get("data_sources", []),
-            sql=last_attempt.raw_response.get("query", ""),
+            sql=failed_sql,
             guard_report=last_attempt.guard_report,
             exec_result=last_attempt.exec_result,
-            clarification_message=f"Query generation failed after {max_attempts} attempts. Last issue: {last_err}",
+            clarification_message=clarification_message,
             attempts=attempts,
         )

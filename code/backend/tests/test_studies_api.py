@@ -5,14 +5,24 @@ import io
 import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import delete
+from sqlalchemy import delete, select
 
 from imodar import config
-from imodar.api import main, studies
+from imodar.api import main, studies, warehouse_state
 from imodar.api.auth import Principal, require_user
 from imodar.api.main import app
 from imodar.api.warehouse_state import WarehouseState
-from imodar.db.models import Role, StudyImport, User, VocabularyLoad
+from imodar.db.models import (
+    ImportStatus,
+    Role,
+    RoleStudyGrant,
+    StudyFieldLevel,
+    StudyGrant,
+    StudyImport,
+    User,
+    UserStatus,
+    VocabularyLoad,
+)
 from imodar.db.session import get_session
 from imodar.engine import open_read_only
 from imodar.ingest import service, vocabulary_service
@@ -27,7 +37,7 @@ class SyncRunner:
     def submit(self, import_id):
         service.run(import_id, lambda: studies.state.reload() is not None)
 
-    def reindex(self, warehouse):
+    def reindex(self):
         SyncRunner.refreshed += 1
 
     def load_vocabulary(self, load_id):
@@ -36,7 +46,7 @@ class SyncRunner:
 
 @pytest.fixture
 def admin(session):
-    user = User(email="admin@example.com", full_name="Admin", role=Role.ADMIN)
+    user = User(email="admin@example.com", full_name="Admin", role=Role.ADMIN, status=UserStatus.ACTIVE)
     session.add(user)
     session.commit()
     return Principal(user.id, 0, user.email, user.full_name, Role.ADMIN)
@@ -52,12 +62,16 @@ def client(session, admin, tmp_path, monkeypatch):
     state = WarehouseState(warehouse)
     monkeypatch.setattr(main, "state", state)
     monkeypatch.setattr(studies, "state", state)
+    monkeypatch.setattr(warehouse_state, "state", state)
     app.dependency_overrides[get_session] = lambda: session
     app.dependency_overrides[require_user] = lambda: admin
     app.dependency_overrides[studies.get_runner] = SyncRunner
     yield TestClient(app)
     app.dependency_overrides.clear()
     session.rollback()
+    session.execute(delete(StudyGrant))
+    session.execute(delete(RoleStudyGrant))
+    session.execute(delete(StudyFieldLevel))
     session.execute(delete(StudyImport))
     session.execute(delete(VocabularyLoad))
     session.commit()
@@ -202,6 +216,30 @@ def test_deleting_a_study_removes_everything_and_allows_a_new_import(client, tmp
     import_study(client)
 
 
+def test_deleting_a_study_removes_access_rules(client, session):
+    import_study(client)
+    intern = User(email="intern@example.com", full_name="Intern", role=Role.INTERN)
+    session.add(intern)
+    session.flush()
+    session.add_all(
+        [
+            StudyGrant(user_id=intern.id, study_id="IMO-950"),
+            StudyGrant(user_id=intern.id, study_id="OTHER-1"),
+            RoleStudyGrant(role=Role.INTERN, study_id="IMO-950"),
+            RoleStudyGrant(role=Role.INTERN, study_id="OTHER-1"),
+            StudyFieldLevel(study_id="IMO-950", field_key="column:omop.person.age_years", level=4),
+            StudyFieldLevel(study_id="OTHER-1", field_key="column:omop.person.age_years", level=4),
+        ]
+    )
+    session.commit()
+
+    assert client.delete("/api/admin/studies/IMO-950").status_code == 204
+    session.expire_all()
+    assert list(session.scalars(select(StudyGrant.study_id))) == ["OTHER-1"]
+    assert list(session.scalars(select(RoleStudyGrant.study_id))) == ["OTHER-1"]
+    assert list(session.scalars(select(StudyFieldLevel.study_id))) == ["OTHER-1"]
+
+
 def test_deleting_unknown_or_invalid_studies(client):
     assert client.delete("/api/admin/studies/NOPE-1").status_code == 404
     assert client.delete("/api/admin/studies/..%2Fetc").status_code in (404, 422)
@@ -211,6 +249,38 @@ def test_drafts_can_be_deleted_by_study_id(client):
     create(client)
     assert client.delete("/api/admin/studies/IMO-950").status_code == 204
     assert client.get("/api/admin/studies").json() == []
+
+
+def test_discarding_a_draft_removes_access_rules_before_id_reuse(client, session):
+    draft = create(client)
+    intern = User(email="intern@example.com", full_name="Intern", role=Role.INTERN)
+    session.add(intern)
+    session.commit()
+
+    assert client.put(f"/api/admin/users/{intern.id}/studies", json={"study_ids": ["IMO-950"]}).status_code == 200
+    assert client.put("/api/admin/role-studies/intern", json={"study_ids": ["IMO-950"]}).status_code == 200
+    session.add_all(
+        [
+            StudyGrant(user_id=intern.id, study_id="OTHER-1"),
+            RoleStudyGrant(role=Role.INTERN, study_id="OTHER-1"),
+            StudyFieldLevel(study_id="IMO-950", field_key="column:omop.person.age_years", level=4),
+            StudyFieldLevel(study_id="OTHER-1", field_key="column:omop.person.age_years", level=4),
+        ]
+    )
+    session.commit()
+
+    assert client.delete(f"/api/admin/study-imports/{draft['id']}").status_code == 204
+    session.expire_all()
+    assert list(session.scalars(select(StudyGrant.study_id))) == ["OTHER-1"]
+    assert list(session.scalars(select(RoleStudyGrant.study_id))) == ["OTHER-1"]
+    assert list(session.scalars(select(StudyFieldLevel.study_id))) == ["OTHER-1"]
+
+    recreated = create(client)
+    assert recreated["study_id"] == "IMO-950"
+    listed = {u["id"]: u for u in client.get("/api/admin/users").json()}
+    assert listed[intern.id]["study_ids"] == ["OTHER-1"]
+    assert listed[intern.id]["role_study_ids"] == ["OTHER-1"]
+    assert list(session.scalars(select(StudyFieldLevel).where(StudyFieldLevel.study_id == "IMO-950"))) == []
 
 
 class OfflineLLM:
@@ -260,3 +330,44 @@ def test_a_study_missing_from_the_warehouse_can_be_reopened_and_imported_again(c
     done = client.get(f"/api/admin/study-imports/{import_id}").json()
     assert (done["status"], done["in_warehouse"]) == ("succeeded", True)
     assert {s["study_id"]: s["status"] for s in client.get("/api/admin/studies").json()} == {"IMO-950": "imported"}
+
+
+def test_deleting_a_study_reopens_the_warehouse_once_inside_the_gate(client, monkeypatch):
+    import_study(client)
+    calls = []
+    original = WarehouseState.reload
+
+    def counting(self):
+        calls.append(self)
+        return original(self)
+
+    monkeypatch.setattr(WarehouseState, "reload", counting)
+    before = SyncRunner.refreshed
+    assert client.delete("/api/admin/studies/IMO-950").status_code == 204
+    assert len(calls) == 1
+    assert SyncRunner.refreshed == before + 1
+
+
+def test_discard_rechecks_the_status_under_the_gate(client, session):
+    from imodar.api import maintenance as gate
+
+    draft = create(client)
+    stale = session.get(StudyImport, draft["id"])
+    session.execute(
+        StudyImport.__table__.update().where(StudyImport.id == draft["id"]).values(status=ImportStatus.QUEUED.value)
+    )
+    session.commit()
+    entered = []
+    original = gate.maintenance.exclusive
+
+    def recording():
+        entered.append(True)
+        return original()
+
+    gate.maintenance.exclusive, restore = recording, original
+    try:
+        with pytest.raises(service.Conflict):
+            service.discard(session, stale)
+    finally:
+        gate.maintenance.exclusive = restore
+    assert entered

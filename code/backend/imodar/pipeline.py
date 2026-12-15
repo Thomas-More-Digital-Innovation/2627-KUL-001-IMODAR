@@ -6,6 +6,8 @@ import time
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
+from . import errors
+from .access import AccessScope
 from .concepts import ConceptIndex, Resolution
 from .conversation import Turn
 from .engine import ExecResult, Warehouse
@@ -53,12 +55,16 @@ class Pipeline:
         think: bool | None = None,
         graphs: bool = False,
         history: Sequence[Turn] = (),
+        scope: AccessScope | None = None,
     ) -> PipelineResult:
-        """Answer a question; ``history`` holds the analysis's earlier turns, oldest first, for follow-ups."""
+        """Answer a question; ``history`` holds the analysis's earlier turns, oldest first, for follow-ups.
+
+        ``scope`` limits the studies, fields, concepts and modalities the question can read.
+        """
         t0 = time.perf_counter()
 
         # Run planner (which includes semantic resolution, guardrail validation, and execution)
-        plan: PlanResult = self.planner.plan_query(question, think=think, history=history)
+        plan: PlanResult = self.planner.plan_query(question, think=think, history=history, scope=scope)
 
         if plan.status == "clarify":
             total_elapsed = (time.perf_counter() - t0) * 1000
@@ -76,19 +82,27 @@ class Pipeline:
                 attempts=plan.attempts,
             )
 
+        model_sql = plan.guard_report.model_sql if plan.guard_report and plan.guard_report.model_sql else plan.sql
+
         if plan.status == "failed" or plan.exec_result is None or plan.exec_result.error is not None:
             total_elapsed = (time.perf_counter() - t0) * 1000
-            err_msg = plan.clarification_message or (plan.exec_result.error if plan.exec_result else "Planning failed")
+            if plan.exec_result is not None and plan.exec_result.error is not None:
+                err_msg = errors.user_message(plan.exec_result.error)
+                plan.exec_result.error = err_msg
+            elif plan.guard_report is not None and not plan.guard_report.ok and plan.clarification_message:
+                err_msg = plan.clarification_message
+            else:
+                err_msg = errors.user_message(plan.clarification_message)
             return PipelineResult(
                 question=question,
                 status="error",
                 resolutions=plan.resolutions,
                 plan_reasoning=plan.reasoning_steps,
                 data_sources=plan.data_sources,
-                sql=plan.sql,
+                sql=model_sql,
                 guard_report=plan.guard_report,
                 exec_result=plan.exec_result,
-                synthesis=f"Error executing query: {err_msg}",
+                synthesis=err_msg,
                 total_elapsed_ms=total_elapsed,
                 attempts=plan.attempts,
                 error_message=err_msg,
@@ -99,7 +113,7 @@ class Pipeline:
         if synthesize_prose and plan.exec_result.df is not None:
             synthesis_text = self.synthesizer.synthesize(
                 question=question,
-                sql=plan.sql,
+                sql=model_sql,
                 df=plan.exec_result.df,
                 total_rows=plan.exec_result.row_count,
                 think=think,
@@ -108,7 +122,7 @@ class Pipeline:
 
         graph_result = None
         if graphs and plan.exec_result.df is not None:
-            graph_result = create_graphs(self.llm, question, plan.exec_result.df, plan.sql)
+            graph_result = create_graphs(self.llm, question, plan.exec_result.df, model_sql)
 
         total_elapsed = (time.perf_counter() - t0) * 1000
 
@@ -118,7 +132,7 @@ class Pipeline:
             resolutions=plan.resolutions,
             plan_reasoning=plan.reasoning_steps,
             data_sources=plan.data_sources,
-            sql=plan.sql,
+            sql=model_sql,
             guard_report=plan.guard_report,
             exec_result=plan.exec_result,
             synthesis=synthesis_text,

@@ -7,6 +7,7 @@ reopens it.
 from __future__ import annotations
 
 import fcntl
+import logging
 import os
 import shutil
 import time
@@ -21,6 +22,11 @@ from .tables import COVERAGE_SQL, DDL, SCHEMAS, columns
 from .values import IngestError
 
 STUDY_TABLES = [table for table in DDL if "study_id" in columns(table)]
+logger = logging.getLogger(__name__)
+
+
+class Unsettled(Exception):
+    """Postgres and the published warehouse may disagree; only startup recovery can tell, so stop serving."""
 
 
 def run(con: duckdb.DuckDBPyConnection, sql: str, params: list | None = None) -> None:
@@ -65,7 +71,8 @@ def prune(warehouse: Path) -> None:
             version.with_name(version.name + ".wal").unlink(missing_ok=True)
 
 
-def _point_to(warehouse: Path, version: Path) -> None:
+def point_to(warehouse: Path, version: Path) -> None:
+    """Atomically publish a staged version and persist the directory entry."""
     link = warehouse.with_name(warehouse.name + ".link")
     link.unlink(missing_ok=True)
     os.symlink(version.name, link)  # Relative, so the volume can be mounted anywhere.
@@ -77,33 +84,71 @@ def _point_to(warehouse: Path, version: Path) -> None:
         os.close(directory)
 
 
-def rewrite(
+def _stage(
     warehouse: Path, change: Callable[[duckdb.DuckDBPyConnection], None], verify: Callable[[Path], bool]
+) -> Path:
+    version = warehouse.with_name(f"{warehouse.stem}.{time.time_ns()}{warehouse.suffix}")
+    shutil.copyfile(warehouse.resolve(), version)
+    try:
+        with duckdb.connect(str(version)) as con:
+            run(con, "BEGIN")
+            ensure_tables(con)
+            change(con)
+            run(con, "DELETE FROM catalog.concept_coverage")
+            run(con, COVERAGE_SQL)
+            run(con, "COMMIT")
+            run(con, "CHECKPOINT")
+        if not verify(version):
+            raise IngestError("The new warehouse failed verification; nothing was changed.")
+    except BaseException:
+        version.unlink(missing_ok=True)
+        raise
+    # The durable Postgres marker must never outlive the file it names after power loss.
+    with version.open("rb") as handle:
+        os.fsync(handle.fileno())
+    directory = os.open(version.parent, os.O_RDONLY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+    return version
+
+
+def rewrite(
+    warehouse: Path,
+    change: Callable[[duckdb.DuckDBPyConnection], None],
+    verify: Callable[[Path], bool],
+    commit: Callable[[str], None] | None = None,
 ) -> None:
     """Apply ``change`` in one transaction on a new version; make it live only if ``verify`` accepts it.
 
     ``warehouse`` becomes a symlink to the newest version. Each version has its own path, which is
     what lets readers reopen the new data (DuckDB caches instances per path).
+
+    ``commit`` receives the staged version's file name before anything is published; the API uses it
+    to commit the matching access rules together with that name in Postgres, which makes Postgres the
+    record of the live version. Once it returns, the change is decided: a failure to publish raises
+    ``Unsettled`` instead of undoing it. Without ``commit`` (offline tools, tests) the version is
+    published directly.
     """
     with _write_lock(warehouse):
-        version = warehouse.with_name(f"{warehouse.stem}.{time.time_ns()}{warehouse.suffix}")
-        shutil.copyfile(warehouse.resolve(), version)
+        version = _stage(warehouse, change, verify)
+        if commit is not None:
+            # Keep the stage on every failure: an interrupted callback may already have committed.
+            # Startup recovery alone decides which file the durable rules belong to.
+            commit(version.name)
         try:
-            with duckdb.connect(str(version)) as con:
-                run(con, "BEGIN")
-                ensure_tables(con)
-                change(con)
-                run(con, "DELETE FROM catalog.concept_coverage")
-                run(con, COVERAGE_SQL)
-                run(con, "COMMIT")
-                run(con, "CHECKPOINT")
-            if not verify(version):
-                raise IngestError("The new warehouse failed verification; nothing was changed.")
-            _point_to(warehouse, version)
-        except BaseException:
-            version.unlink(missing_ok=True)
-            raise
-        prune(warehouse)
+            point_to(warehouse, version)
+        except Exception as error:
+            if commit is None:
+                version.unlink(missing_ok=True)
+                raise
+            raise Unsettled("The new warehouse was committed but could not be published.") from error
+        try:
+            prune(warehouse)
+        except OSError:
+            # The change is already live; a leftover version only costs disk space until the next prune.
+            logger.exception("Pruning old warehouse versions failed")
 
 
 # A created concept stays when anything else still depends on it.
@@ -115,10 +160,15 @@ SELECT EXISTS (SELECT 1 FROM omop.measurement WHERE measurement_concept_id = $id
 """
 
 
-def delete_study(study_id: str, warehouse: Path, created_concepts: list[int] | tuple[int, ...] = ()) -> list[int]:
+def delete_study(
+    study_id: str,
+    warehouse: Path,
+    created_concepts: list[int] | tuple[int, ...] = (),
+    commit: Callable[[list[int], str], None] | None = None,
+) -> list[int]:
     """Remove every row of a study, and the concepts its import created unless something else uses them.
 
-    Returns the concept ids that were removed.
+    Returns the concept ids that were removed; ``commit`` receives them with the staged version (see ``rewrite``).
     """
     removed: list[int] = []
 
@@ -136,5 +186,10 @@ def delete_study(study_id: str, warehouse: Path, created_concepts: list[int] | t
             run(con, "DELETE FROM omop.concept WHERE concept_id = ?", [concept_id])
             removed.append(concept_id)
 
-    rewrite(warehouse, change, lambda path: count_persons(path, study_id) == 0)
+    rewrite(
+        warehouse,
+        change,
+        lambda path: count_persons(path, study_id) == 0,
+        None if commit is None else lambda version: commit(removed, version),
+    )
     return removed
