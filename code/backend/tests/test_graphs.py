@@ -7,7 +7,7 @@ import pandas as pd
 import pytest
 
 from imodar.plot_planner import create_graphs
-from imodar.plots import PLOT_TYPES, PlotSpec, kaplan_meier, logrank_p, prepare, render_png, validate_spec
+from imodar.plots import PLOT_TYPES, PlotSpec, event_codes, kaplan_meier, logrank_p, prepare, render_png, validate_spec
 
 DATA = pd.DataFrame(
     {
@@ -106,3 +106,29 @@ def test_drawing_failure_is_reported(monkeypatch):
 def test_empty_result_skips_the_model():
     model = StubModel()
     assert create_graphs(model, "q", DATA.head(0), "SELECT 1").graphs == [] and not hasattr(model, "options")
+
+
+@pytest.mark.parametrize(
+    ("raw", "codes"),
+    [
+        ([0, 1, None], [0, 1, None]),
+        ([True, False], [1, 0]),
+        ([1, 2, 2], [0, 1, 1]),
+        (["Dead", " alive ", None], [1, 0, None]),
+        (["Deceased", "Yes", "no", "1", "0"], [1, 1, 0, 1, 0]),
+    ],
+)
+def test_event_codes_accept_common_survival_codings(raw, codes):
+    result = event_codes(pd.Series(raw, dtype=object if any(isinstance(v, str) for v in raw) else None))
+    assert [None if pd.isna(v) else int(v) for v in result] == codes
+
+
+@pytest.mark.parametrize("raw", [[0, 1, 3], ["Dead", "Unknown"], [None, None]])
+def test_event_codes_reject_unreadable_columns(raw):
+    assert event_codes(pd.Series(raw)) is None
+
+
+def test_kaplan_meier_renders_with_status_words():
+    df = pd.DataFrame({"t": [1.0, 2.0, 3.0, 4.0], "status": ["Dead", "Alive", "Dead", "Alive"]})
+    assert validate_spec(df, PlotSpec("kaplan_meier", x="t", y="status")) is None
+    assert render_png(df, PlotSpec("kaplan_meier", x="t", y="status")).startswith(b"\x89PNG")

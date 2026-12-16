@@ -61,13 +61,33 @@ def _is_num(df: pd.DataFrame, c: str | None) -> bool:
     return c is not None and pd.api.types.is_numeric_dtype(df[c]) and not pd.api.types.is_bool_dtype(df[c])
 
 
-def _is_event(s: pd.Series) -> bool:
+_EVENT_WORDS = set("1 yes y true event dead deceased died death progressed progression recurrence relapse".split())
+_CENSOR_WORDS = set("0 no n false censored alive living".split())
+
+
+def event_codes(s: pd.Series) -> pd.Series | None:
+    """Normalise a survival event column to 1 (event) / 0 (censored), or None if it cannot be read as one.
+
+    Accepts 0/1, booleans, the 1 = censored / 2 = event coding used by R's ``survival`` package, and common
+    status words (e.g. Dead/Alive, Yes/No). Missing values stay missing; any other value rejects the column.
+    """
     v = s.dropna()
     if len(v) == 0:
-        return False
+        return None
     if pd.api.types.is_bool_dtype(v):
-        return True
-    return pd.api.types.is_numeric_dtype(v) and set(v.unique()) <= {0, 1}
+        return s.map({True: 1, False: 0})
+    if pd.api.types.is_numeric_dtype(v):
+        values = set(v.unique())
+        if values <= {0, 1}:
+            return s
+        if values <= {1, 2}:
+            return s - 1
+        return None
+    words = s.map(lambda x: x if pd.isna(x) else str(x).strip().lower())
+    known = words.dropna()
+    if not known.isin(_EVENT_WORDS | _CENSOR_WORDS).all():
+        return None
+    return words.map(lambda w: w if pd.isna(w) else int(w in _EVENT_WORDS))
 
 
 def kaplan_meier(time: np.ndarray, event: np.ndarray):
@@ -149,8 +169,8 @@ def validate_spec(df: pd.DataFrame, spec: PlotSpec) -> str | None:
     if t == "kaplan_meier":
         if not _is_num(df, spec.x):
             return "kaplan_meier needs numeric time in x"
-        if spec.y is None or not _is_event(df[spec.y]):
-            return "kaplan_meier needs a binary event column (0/1 or boolean) in y"
+        if spec.y is None or event_codes(df[spec.y]) is None:
+            return "kaplan_meier needs an event column in y (0/1, 1/2, boolean, or status such as Dead/Alive)"
         d = df[[spec.x, spec.y]].dropna()
         if len(d) < 2 or (d[spec.x] < 0).any():
             return "kaplan_meier needs >=2 rows with non-negative times"
@@ -234,7 +254,7 @@ def draw(df: pd.DataFrame, spec: PlotSpec):
         return g.figure
     elif t == "kaplan_meier":
         d = df.dropna(subset=[x, y] + ([hue] if hue else []))
-        ev = d[y].astype(int).to_numpy()
+        ev = event_codes(d[y]).astype(int).to_numpy()
         tm = d[x].astype(float).to_numpy()
         levels = list(pd.unique(d[hue])) if hue else [None]
         for lv in levels:

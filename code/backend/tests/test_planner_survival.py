@@ -4,7 +4,7 @@ import duckdb
 import pytest
 
 from imodar.engine import Warehouse
-from imodar.planner import QueryPlanner
+from imodar.planner import QueryPlanner, survival_mentions
 
 
 @pytest.fixture
@@ -54,8 +54,10 @@ def test_kaplan_meier_uses_recorded_status_and_clarifies_without_it(warehouse):
     assert "'Vital status'" in curves and "'Tumor recurrence'" in curves
     assert 'status="clarify"' in curves
     assert "do not carry the Kaplan-Meier columns over" in curves
-    assert "follows rule 3" in curves
-    assert "1 AS event" not in curves
+    assert "satisfies rule 3" in curves
+    assert (
+        "WITHOUT a vital-status observation: its overall survival duration is recorded as the time of death" in curves
+    )
 
 
 def test_planner_never_assumes_or_invents_data(warehouse):
@@ -67,3 +69,21 @@ def test_planner_never_assumes_or_invents_data(warehouse):
     assert "never impute missing values" in hallucinations
     assert "never treat missing as a category" in hallucinations
     assert 'status="clarify"' in hallucinations
+
+
+class RecordingIndex:
+    def resolve(self, mentions, scope=None):
+        self.mentions = list(mentions)
+        return []
+
+
+def test_kaplan_meier_question_resolves_survival_concepts_it_does_not_name(warehouse):
+    index = RecordingIndex()
+    QueryPlanner(warehouse, Llm(), index).plan_query("Plot a Kaplan-Meier curve for the studies that measured CA-125")
+
+    assert {"Overall survival", "Vital status", "Progression-free survival", "Tumor recurrence"} <= set(index.mentions)
+
+
+@pytest.mark.parametrize("question", ["How many studies measured CA-125?", "Median overall survival per study"])
+def test_other_questions_do_not_add_survival_concepts(question):
+    assert survival_mentions(question) == []
