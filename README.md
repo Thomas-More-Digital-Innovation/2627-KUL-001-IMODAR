@@ -1,8 +1,8 @@
 # IMODAR
 
-Ask clinical questions across heterogeneous studies. A local LLM plans SQL, an AST guardrail validates it, and DuckDB executes it read-only. Every answer includes an audit trail.
+IMODAR lets researchers ask clinical questions across heterogeneous studies in plain language. Admins import each study's files and map their columns to standard OMOP concepts, so data from different studies lands in one shared warehouse. For every question, a local LLM plans the SQL, an AST guardrail validates it, and DuckDB executes it read-only. The model only plans and phrases answers; every number comes from the warehouse, and every answer includes an audit trail.
 
-> **Not ready for deployment.** Every signed-in user can query every study, and user management is still a preview with sample data.
+Access is per study: admins grant studies to users, and role levels decide which columns and modalities each user sees. Sign-in always requires two-factor authentication.
 
 ## Structure
 
@@ -12,7 +12,7 @@ Ask clinical questions across heterogeneous studies. A local LLM plans SQL, an A
 
 ## Run
 
-Requires [just](https://just.systems), uv, Node 24, Docker, and Ollama (with the planner and `bge-m3` models). Studies are imported by an admin under **Admin → Studies**; the first import creates an empty warehouse if there is none. Load the standard OMOP vocabularies (an OHDSI Athena download) under **Admin → Vocabularies** first, so columns map to SNOMED, LOINC and UCUM concepts.
+Requires [just](https://just.systems), uv, Node 24, Docker, and Ollama with the planner and `bge-m3` models. The planner, embeddings and reranker can instead run on OpenAI-compatible servers such as llama-server; see `code/backend/.env.example`. Studies are imported by an admin under **Dashboard → Studies** (open the user menu at the bottom of the sidebar); the first import creates an empty warehouse if there is none. Load the standard OMOP vocabularies (an OHDSI Athena download) under **Dashboard → Vocabularies** first, so columns map to SNOMED, LOINC and UCUM concepts.
 
 ```bash
 just install
