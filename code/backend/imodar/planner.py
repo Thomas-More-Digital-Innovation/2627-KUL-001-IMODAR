@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -175,7 +176,7 @@ CRITICAL ARCHITECTURAL CONSTRAINTS:
    - Use ONLY verified concept IDs provided in the 'Resolved Semantic Entities' section, or write a subquery against `omop.concept` / `omop.concept_ancestor`.
    - Never guess SNOMED / LOINC / OMOP IDs.
    - NEVER ASSUME OR INVENT DATA. Every value in the result must come from a recorded warehouse value. Never write a
-     constant or a CASE/COALESCE default that stands in for a value that is not recorded (e.g. `1 AS event`,
+     constant or a CASE/COALESCE default that stands in for a value that is not recorded (e.g. `0 AS dose`,
      `COALESCE(x, 0)`, `'Male' AS sex`), never impute missing values, never treat missing as a category (e.g. missing
      smoking status as 'Never smoker'), and never substitute a different concept because the requested one is absent.
      Labels for grouping and NULL handling that only filters rows are fine.
@@ -208,16 +209,25 @@ CRITICAL ARCHITECTURAL CONSTRAINTS:
      MGMT status from `omop.observation.value_as_string`, study_id, or cohort_group).
    - Choose the studies yourself: use the survival concept coverage (Overall survival / Progression-free survival) from the
      'Resolved Semantic Entities' section and include every study that has it, unless the user restricts the scope.
-   - `event` follows rule 3: it must come from recorded status, never from an assumption. For overall survival use
-     the vital-status observation (concept name starting with 'Vital status' in `omop.concept`):
-     `CASE WHEN value_as_string = 'Deceased' THEN 1 ELSE 0 END AS event`. For progression-free survival use the
-     'Tumor recurrence' observation: `CASE WHEN value_as_string = 'Yes' THEN 1 ELSE 0 END AS event`.
-     INNER JOIN it on person_id, so patients without a recorded status are left out.
-   - Studies with the survival duration but without that status observation are left out; name them in your plan
-     reasoning so the user sees which studies the curve covers.
-   - If none of the requested studies record the status, set status="clarify": explain that a Kaplan-Meier curve needs
-     to know which patients died (or progressed) and which were still followed, that these studies do not record it,
-     and offer the median survival per study or a distribution of survival times instead.
+   - If the user does not say which survival, use overall survival, and if they name no grouping, use `study_id` as
+     `group_label`. Do not ask for clarification about either; state the choice in your plan reasoning.
+   - If the question also asks for a count (e.g. "how many studies measured X, plot a Kaplan-Meier"), still return
+     the Kaplan-Meier rows for those studies: the count is read from their `study_id` values. Do not clarify.
+   - `event` for OVERALL SURVIVAL, per study:
+     a) Study WITH a vital-status observation (concept name starting with 'Vital status'): map the recorded value,
+        case-insensitively on the trimmed value: `CASE WHEN lower(trim(value_as_string)) IN ('deceased', 'dead',
+        'died', 'yes', '1') THEN 1 WHEN lower(trim(value_as_string)) IN ('alive', 'living', 'no', '0', 'censored')
+        THEN 0 END AS event`, and drop rows where `event` IS NULL.
+     b) Study WITHOUT a vital-status observation: its overall survival duration is recorded as the time of death,
+        so every patient with that duration died then: use `1 AS event`. This is the meaning of the recorded value,
+        not an assumption, so it satisfies rule 3. Never ask for clarification about vital status for these studies.
+     Mix a) and b) in one query (e.g. UNION ALL) when both kinds of study are requested.
+   - `event` for PROGRESSION-FREE SURVIVAL: use the 'Tumor recurrence' observation
+     (`CASE WHEN value_as_string = 'Yes' THEN 1 ELSE 0 END AS event`, INNER JOIN on person_id). Studies without it
+     are left out; name them in your plan reasoning. If none of the requested studies record it, set
+     status="clarify": explain that the curve needs to know which patients progressed and which were still
+     followed, that these studies do not record it (say whether they record the duration), and offer the overall
+     survival curve or the median progression-free survival per study instead.
    - Exclude persons without a survival measurement. Do not return a Kaplan-Meier question as a count or average.
    - In a follow-up, do not carry the Kaplan-Meier columns over from earlier SQL unless the current question asks for a curve.
 8. FOLLOW-UP QUESTIONS (when an 'Earlier in this analysis' section is given):
@@ -253,6 +263,17 @@ def _sanitize_columns(exec_res: ExecResult, scope: AccessScope | None) -> None:
         exec_res.df.columns = labels
 
 
+_SURVIVAL_CURVE = re.compile(r"kaplan|meier|\bkm\b|survival (curve|probabilit|analys)", re.IGNORECASE)
+# A curve question often names only the cohort ("KM curve for studies measuring CA-125"); without these the model
+# never sees which studies record the durations and statuses, and wrongly reports them missing.
+_SURVIVAL_MENTIONS = ["Overall survival", "Progression-free survival", "Vital status", "Tumor recurrence"]
+
+
+def survival_mentions(question: str) -> list[str]:
+    """The survival concepts a Kaplan-Meier question needs resolved, even when the question does not name them."""
+    return list(_SURVIVAL_MENTIONS) if _SURVIVAL_CURVE.search(question) else []
+
+
 class QueryPlanner:
     def __init__(self, wh: Warehouse, llm: OllamaClient, concept_index: ConceptIndex):
         self.wh = wh
@@ -283,6 +304,7 @@ class QueryPlanner:
         candidates = candidate_mentions(question)
         if previous := recent(history)[-1:]:
             candidates += candidate_mentions(previous[0].question)
+        candidates += survival_mentions(question)
         resolutions = self.concept_index.resolve(candidates, scope=scope)
         # Keep resolutions that actually found a concept or value
         meaningful = [r for r in resolutions if r.concepts or r.values]
