@@ -51,7 +51,7 @@
     "#lib/*": "./src/lib/*"
   },
   "dependencies": {
-    "@fontsource-variable/manrope": "^5.3.0",
+    "@fontsource-variable/manrope": "^5.3.2",
     "@fontsource/line-seed-jp": "^5.3.2",
     "@lucide/svelte": "^1.92.0",
     "marked": "^18.3.0",
