@@ -1321,6 +1321,11 @@ export interface components {
         ResultTable: {
             /** Columns */
             columns: string[];
+            /**
+             * Column Sources
+             * @description Per column, the warehouse columns (schema.table.column) it is computed from, traced from the SQL; an empty entry reads none (a constant or COUNT(*)). Empty when the lineage could not be traced.
+             */
+            column_sources?: string[][];
             /** Rows */
             rows: unknown[][];
             /** Row Count */

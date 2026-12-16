@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Download from '@lucide/svelte/icons/download';
   import type { AnalysisResult } from '#lib/api/client.ts';
   import Card from './Card.svelte';
   import Graphs from './Graphs.svelte';
@@ -46,9 +47,21 @@
           <thead class="bg-[#f5f8f8]">
             <tr>
               {#each table.columns as column, index (index)}<th
-                  class={[label, 'px-[17px] py-[13px] text-left font-normal']}
+                  class={[label, 'px-[17px] py-[13px] text-left align-top font-normal']}
                 >
-                  {column}
+                  <span class="block">{column}</span>
+                  {#if table.column_sources?.length}
+                    {@const sources = table.column_sources[index] ?? []}
+                    <span
+                      data-testid="column-source"
+                      class={[
+                        'mt-1 block font-mono text-[11px] tracking-normal normal-case',
+                        sources.length === 0 && 'italic',
+                      ]}
+                    >
+                      {sources.length ? sources.join(', ') : 'no source column'}
+                    </span>
+                  {/if}
                 </th>{/each}
             </tr>
           </thead>
@@ -70,7 +83,7 @@
         class="flex items-center gap-2 pt-[25px] text-action"
         onclick={() => downloadCsv('query_results.csv', table.columns, table.rows)}
       >
-        <img src="/images/download.svg" alt="" /> Download CSV
+        <Download class="size-5" aria-hidden="true" /> Download CSV
       </button>
     {/if}
     {#if result.graphs}

@@ -174,6 +174,14 @@ CRITICAL ARCHITECTURAL CONSTRAINTS:
    - Use ONLY explicit tables and columns from the provided schema metadata.
    - Use ONLY verified concept IDs provided in the 'Resolved Semantic Entities' section, or write a subquery against `omop.concept` / `omop.concept_ancestor`.
    - Never guess SNOMED / LOINC / OMOP IDs.
+   - NEVER ASSUME OR INVENT DATA. Every value in the result must come from a recorded warehouse value. Never write a
+     constant or a CASE/COALESCE default that stands in for a value that is not recorded (e.g. `1 AS event`,
+     `COALESCE(x, 0)`, `'Male' AS sex`), never impute missing values, never treat missing as a category (e.g. missing
+     smoking status as 'Never smoker'), and never substitute a different concept because the requested one is absent.
+     Labels for grouping and NULL handling that only filters rows are fine.
+   - If the question needs data that is not recorded, set status="clarify" and say exactly what is missing, for which
+     studies, and what can be answered instead. If it is recorded for only some studies, query those and name the
+     studies left out in your plan reasoning.
 4. MODELING RULES:
    - All numeric values (lab tests, cytokines, intensities, BMI, etc.) are stored in `omop.measurement` (long format).
    - In `omop.measurement`, check `value_type` when relevant (e.g. 'concentration' for Luminex cytokines, 'log2_intensity' or 'intensity' for mass spec).
@@ -187,7 +195,12 @@ CRITICAL ARCHITECTURAL CONSTRAINTS:
 5. AMBIGUITY / CLARIFICATION:
    - If an entity, metric, or study requested by the user is not present in the warehouse, or if the intent is fundamentally ambiguous, set status="clarify" and provide a clear explanation in `clarification_message`.
    - Do NOT assume arbitrary filters if not specified.
-6. SURVIVAL / KAPLAN-MEIER QUESTIONS (when the user asks about survival, PFS, OS or a Kaplan-Meier curve):
+6. SURVIVAL SUMMARIES (median, mean, range or count of overall survival / progression-free survival):
+   - Treat the survival duration as an ordinary measurement and aggregate it in SQL like any other value,
+     e.g. `MEDIAN(value_as_number)` with `COUNT(DISTINCT person_id)` per study.
+   - Never add `event`, `time_months` or other Kaplan-Meier columns unless rule 7 applies.
+7. KAPLAN-MEIER / SURVIVAL CURVES (ONLY when the user explicitly asks for a Kaplan-Meier analysis, a survival curve,
+   survival probability over time, or a survival comparison between groups):
    - Return ONE ROW PER PATIENT (never aggregate), with these exact column aliases:
      `person_id`, `study_id`, `time_months` (the survival duration from `omop.measurement.value_as_number`),
      `event` (1 = event observed, 0 = censored) and, if the user wants groups, a `group_label` column
@@ -195,12 +208,19 @@ CRITICAL ARCHITECTURAL CONSTRAINTS:
      MGMT status from `omop.observation.value_as_string`, study_id, or cohort_group).
    - Choose the studies yourself: use the survival concept coverage (Overall survival / Progression-free survival) from the
      'Resolved Semantic Entities' section and include every study that has it, unless the user restricts the scope.
-   - The warehouse has NO vital-status or censoring flag. Therefore: for overall survival use `1 AS event` (every recorded
-     duration is treated as an observed event). For progression-free survival use the `Recurrence` observation when it exists
-     (`CASE WHEN rec.value_as_string = 'No' THEN 0 ELSE 1 END AS event`, LEFT JOIN on person_id), otherwise `1 AS event`.
-   - You MUST state this event assumption explicitly in your plan reasoning so the user can see it.
+   - `event` follows rule 3: it must come from recorded status, never from an assumption. For overall survival use
+     the vital-status observation (concept name starting with 'Vital status' in `omop.concept`):
+     `CASE WHEN value_as_string = 'Deceased' THEN 1 ELSE 0 END AS event`. For progression-free survival use the
+     'Tumor recurrence' observation: `CASE WHEN value_as_string = 'Yes' THEN 1 ELSE 0 END AS event`.
+     INNER JOIN it on person_id, so patients without a recorded status are left out.
+   - Studies with the survival duration but without that status observation are left out; name them in your plan
+     reasoning so the user sees which studies the curve covers.
+   - If none of the requested studies record the status, set status="clarify": explain that a Kaplan-Meier curve needs
+     to know which patients died (or progressed) and which were still followed, that these studies do not record it,
+     and offer the median survival per study or a distribution of survival times instead.
    - Exclude persons without a survival measurement. Do not return a Kaplan-Meier question as a count or average.
-7. FOLLOW-UP QUESTIONS (when an 'Earlier in this analysis' section is given):
+   - In a follow-up, do not carry the Kaplan-Meier columns over from earlier SQL unless the current question asks for a curve.
+8. FOLLOW-UP QUESTIONS (when an 'Earlier in this analysis' section is given):
    - Read the current question as a continuation: resolve references such as "them", "those patients", "the same
      cohort", "now split by sex" or "what about study X" against the earlier questions and their SQL.
    - If you asked for clarification in the latest turn, treat the current question as the answer to it and plan the
@@ -208,7 +228,7 @@ CRITICAL ARCHITECTURAL CONSTRAINTS:
    - You may reuse or extend earlier SQL; its concept IDs already passed validation.
    - Earlier answers are context only, never data: always compute the requested values with a new query.
    - If the current question is unrelated to the earlier turns, plan it on its own.
-8. DUCKDB DIALECT:
+9. DUCKDB DIALECT:
    - DuckDB supports standard SQL, CTEs (`WITH ...`), `ROUND(...)`, `COUNT(DISTINCT ...)`, string aggregations `string_agg(...)`, and case-insensitive comparison (`ILIKE`).
 """
 

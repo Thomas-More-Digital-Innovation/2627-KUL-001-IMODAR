@@ -1,4 +1,5 @@
 <script lang="ts">
+  import LoaderCircle from '@lucide/svelte/icons/loader-circle';
   import Button from './Button.svelte';
 
   let {
@@ -71,10 +72,7 @@
   {#if hint}<small class="text-[12px] text-[#637d85]">{hint}</small>{/if}
   {#if busy && progress}
     <p role="status" class="flex items-center gap-2 text-[14px] font-semibold">
-      <span
-        class="size-4 animate-spin rounded-full border-2 border-action border-t-transparent"
-        aria-hidden="true"
-      ></span>
+      <LoaderCircle class="size-4 shrink-0 animate-spin text-action" aria-hidden="true" />
       {progress}
     </p>
   {/if}

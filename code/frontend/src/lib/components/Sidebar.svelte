@@ -1,26 +1,25 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
-  import { goto } from '$app/navigation';
+  import type { Snippet } from 'svelte';
+  import ChevronDown from '@lucide/svelte/icons/chevron-down';
+  import ChevronUp from '@lucide/svelte/icons/chevron-up';
   import { page } from '$app/state';
   import { auth } from '#lib/api/auth.ts';
   import { messageOf } from '#lib/api/http.ts';
-  import { analyses } from '#lib/analyses.svelte.ts';
-  import AnalysisList from './AnalysisList.svelte';
+  import Avatar from './Avatar.svelte';
   import Logo from './Logo.svelte';
-  const menuItem = 'rounded-[17px] px-[13px] py-[5px] text-left hover:bg-white/12';
-  const panel = 'rounded-[17px] border border-dashed border-[#4ba1b1] bg-white/12 text-[18px]';
+
+  /** The workspace uses the dark sidebar; settings and the dashboard the light one, to show you left it. */
+  let { tone = 'dark', children }: { tone?: 'dark' | 'light'; children: Snippet } = $props();
+  const dark = $derived(tone === 'dark');
+  const hover = $derived(dark ? 'hover:bg-white/12' : 'hover:bg-tint');
+  const menuItem = $derived(['rounded-[17px] px-[13px] py-[5px] text-left', hover]);
+  const panel = $derived([
+    'rounded-[17px] border border-dashed text-[18px]',
+    dark ? 'border-[#4ba1b1] bg-white/12' : 'border-field bg-surface',
+  ]);
   let menuOpen = $state(false);
   let error = $state('');
   const user = $derived(page.data.user);
-  const onStudies = $derived(page.url.pathname === '/studies');
-
-  onMount(() => void analyses.load());
-
-  // Analyses live on the workspace page, so opening one from elsewhere goes back there.
-  async function open(id: number | null) {
-    if (page.url.pathname !== '/') await goto('/');
-    await analyses.select(id);
-  }
 
   async function logout() {
     try {
@@ -33,27 +32,13 @@
 </script>
 
 <aside
-  class="flex h-screen w-[clamp(230px,27vw,388px)] shrink-0 flex-col bg-navy px-4 pt-[18px] pb-[13px] text-white"
+  class={[
+    'flex h-screen w-[clamp(230px,27vw,388px)] shrink-0 flex-col px-4 pt-[18px] pb-[13px]',
+    dark ? 'bg-navy text-white' : 'border-r border-line bg-white text-navy',
+  ]}
 >
   <a class="pl-2" href="/"><Logo /></a>
-  <button
-    class="mt-[58px] min-h-[55px] rounded-lg bg-white px-[9px] text-left text-[23.7px] text-navy"
-    disabled={analyses.busy}
-    onclick={() => open(null)}
-  >
-    + New analysis
-  </button>
-  <a
-    class={[
-      'mt-3 mb-9 flex min-h-[55px] items-center rounded-lg border border-white/60 px-[9px] text-[23.7px] hover:bg-white/12',
-      onStudies && 'bg-white/12',
-    ]}
-    href="/studies"
-    aria-current={onStudies ? 'page' : undefined}
-  >
-    All studies
-  </a>
-  <AnalysisList {open} highlight={!onStudies} />
+  <div class="mt-[58px] flex min-h-0 flex-1 flex-col">{@render children()}</div>
   {#if menuOpen}
     <div class={[panel, 'mb-[5px] grid p-[5px]']} id="user-menu">
       <a class={menuItem} href="/settings/profile">Settings</a>
@@ -68,15 +53,14 @@
     aria-controls="user-menu"
     onclick={() => (menuOpen = !menuOpen)}
   >
-    <img
-      class="size-[41px] rounded-full object-cover"
-      src={user?.avatar_url ?? '/images/avatar.svg'}
-      alt=""
-    />
+    <Avatar url={user?.avatar_url} />
     <span class="min-w-0 flex-1 overflow-hidden text-ellipsis">
       {user?.full_name}<br />{user?.email}
-    </span><b aria-hidden="true">
-      {menuOpen ? '↓' : '↑'}
-    </b>
+    </span>
+    {#if menuOpen}
+      <ChevronDown class="size-5 shrink-0" aria-hidden="true" />
+    {:else}
+      <ChevronUp class="size-5 shrink-0" aria-hidden="true" />
+    {/if}
   </button>
 </aside>

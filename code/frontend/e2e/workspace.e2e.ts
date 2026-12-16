@@ -10,6 +10,7 @@ const answer: AnalysisResult = {
   elapsed_ms: 20,
   table: {
     columns: ['cohort', 'mean'],
+    column_sources: [['omop.person.cohort_group'], []],
     rows: [['Case', 16.42]],
     row_count: 1,
     truncated: false,
@@ -58,6 +59,10 @@ test('asks a question, audits it and downloads the rows', async ({ page }) => {
   await page.getByRole('button', { name: 'Submit question' }).click();
   await expect(page.getByText('Cases are higher.')).toBeVisible();
   await expect(page.getByRole('cell', { name: '16.42' })).toBeVisible();
+  await expect(page.getByTestId('column-source')).toHaveText([
+    'omop.person.cohort_group',
+    'no source column',
+  ]);
   await expect(page.getByLabel('Ask a question')).toHaveValue('');
 
   await page.getByText('Audit trail').click();
@@ -67,7 +72,7 @@ test('asks a question, audits it and downloads the rows', async ({ page }) => {
   await page.getByRole('button', { name: 'Download CSV' }).click();
   expect(await readFile(await (await download).path(), 'utf8')).toBe('cohort,mean\r\nCase,16.42');
 
-  await page.getByRole('button', { name: '+ New analysis' }).click();
+  await page.getByRole('button', { name: 'New analysis' }).click();
   await expect(page.getByText('Cases are higher.')).toBeHidden();
   await page
     .getByRole('navigation')
@@ -113,7 +118,7 @@ test('continues a saved analysis by ID', async ({ page }) => {
   await expect(box).toHaveAttribute('placeholder', 'Ask a follow-up question');
   expect(bodies.map((body) => body.analysis_id)).toEqual([null, 21]);
 
-  await page.getByRole('button', { name: '+ New analysis' }).click();
+  await page.getByRole('button', { name: 'New analysis' }).click();
   await expect(box).toHaveAttribute('placeholder', 'Ask a question');
   await box.fill('Compare CRP');
   await box.press('Enter');
@@ -170,6 +175,25 @@ test('requests graphs and shows them with rejected suggestions', async ({ page }
   const download = page.waitForEvent('download');
   await page.getByRole('link', { name: 'Download PNG' }).click();
   expect((await download).suggestedFilename()).toBe('graph-1.png');
+});
+
+test('grows the question box up to six lines, then scrolls', async ({ page }) => {
+  await page.goto('/');
+  const box = page.getByLabel('Ask a question');
+  const size = () =>
+    box.evaluate((el) => ({ height: el.clientHeight, scrolls: el.scrollHeight > el.clientHeight }));
+  const lines = (n: number) => Array.from({ length: n }, (_, i) => `line ${i + 1}`).join('\n');
+  await box.fill(lines(1));
+  let previous = await size();
+  for (const n of [2, 3, 4, 5, 6]) {
+    await box.fill(lines(n));
+    const current = await size();
+    expect(current.height).toBeGreaterThan(previous.height);
+    expect(current.scrolls).toBe(false);
+    previous = current;
+  }
+  await box.fill(lines(9));
+  expect(await size()).toEqual({ height: previous.height, scrolls: true });
 });
 
 test('keeps the question when the API is unavailable', async ({ page }) => {

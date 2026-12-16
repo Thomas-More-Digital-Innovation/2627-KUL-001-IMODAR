@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Avatar from '#lib/components/Avatar.svelte';
   import { roles, titleCase } from '#lib/access.ts';
   import type { ManagedUser } from '#lib/api/access.ts';
   import Badge from '#lib/components/Badge.svelte';
@@ -89,7 +90,7 @@
     <tr>
       <td>
         <div class="flex items-center gap-[18px] text-[16px] font-semibold">
-          <img src="/images/avatar.svg" alt="" />
+          <Avatar />
           <div>{user.full_name}<small>{user.email}</small></div>
         </div>
       </td>

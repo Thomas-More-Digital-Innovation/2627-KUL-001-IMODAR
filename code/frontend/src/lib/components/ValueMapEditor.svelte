@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Plus from '@lucide/svelte/icons/plus';
   import Button from './Button.svelte';
   import { toValueMap } from '#lib/importer-form.ts';
 
@@ -95,7 +96,7 @@
       class="justify-self-start"
       onclick={() => rows.push(['', ''])}
     >
-      + Add row
+      <Plus class="size-4" aria-hidden="true" />Add row
     </Button>
   {/if}
 </fieldset>

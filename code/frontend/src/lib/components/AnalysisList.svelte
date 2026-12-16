@@ -1,4 +1,5 @@
 <script lang="ts">
+  import X from '@lucide/svelte/icons/x';
   import { tick } from 'svelte';
   import { analyses } from '#lib/analyses.svelte.ts';
   import type { AnalysisSummary } from '#lib/api/client.ts';
@@ -62,7 +63,7 @@
         disabled={analyses.writesDisabled}
         onclick={() => confirmDelete(item)}
       >
-        <span aria-hidden="true">×</span>
+        <X class="size-5" aria-hidden="true" />
       </button>
     </div>
   {/each}

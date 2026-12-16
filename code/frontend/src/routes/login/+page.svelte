@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ArrowRight from '@lucide/svelte/icons/arrow-right';
   import { auth } from '#lib/api/auth.ts';
   import { messageOf } from '#lib/api/http.ts';
   import Button from '#lib/components/Button.svelte';
@@ -137,7 +138,7 @@
       disabled={busy}
     >
       {step === 'password' ? 'Sign in' : step === 'codes' ? 'I saved these codes' : 'Verify'}
-      <img src="/images/arrow.svg" alt="" />
+      <ArrowRight class="size-6" aria-hidden="true" />
     </button>
     {#if step === 'verify' || step === 'enrol'}
       <Button type="button" variant="link" onclick={restart}>Start again</Button>

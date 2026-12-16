@@ -1,4 +1,5 @@
 <script lang="ts">
+  import LoaderCircle from '@lucide/svelte/icons/loader-circle';
   import { untrack } from 'svelte';
   import { invalidateAll } from '$app/navigation';
   import { messageOf } from '#lib/api/http.ts';
@@ -91,10 +92,7 @@
   {#if active}
     {#if running}
       <p role="status" class="flex items-center gap-2 text-[14px] font-semibold">
-        <span
-          class="size-4 animate-spin rounded-full border-2 border-action border-t-transparent"
-          aria-hidden="true"
-        ></span>
+        <LoaderCircle class="size-4 shrink-0 animate-spin text-action" aria-hidden="true" />
         Loading {active.file_name}… this page updates by itself.
       </p>
     {:else if active.status === 'succeeded' && active.summary}

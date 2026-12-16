@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Avatar from './Avatar.svelte';
   import { invalidateAll } from '$app/navigation';
   import { sameIds, titleCase, userStudyGrants } from '#lib/access.ts';
   import { access, type ManagedUser } from '#lib/api/access.ts';
@@ -65,7 +66,7 @@
         aria-pressed={user.id === selected?.id}
         onclick={() => select(user)}
       >
-        <img src="/images/avatar.svg" alt="" />
+        <Avatar />
         <span>
           {user.full_name}<small class="block text-[12px] text-muted">{user.email}</small>
         </span>

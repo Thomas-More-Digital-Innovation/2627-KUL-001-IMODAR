@@ -10,6 +10,7 @@
 </script>
 
 <script lang="ts">
+  import X from '@lucide/svelte/icons/x';
   import { studies } from '#lib/api/studies.ts';
   import { messageOf } from '#lib/api/http.ts';
 
@@ -135,7 +136,7 @@
         aria-label={`Clear ${label}`}
         onclick={() => (value = null)}
       >
-        ×
+        <X class="size-4" aria-hidden="true" />
       </button>
     {/if}
   </div>

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import LoaderCircle from '@lucide/svelte/icons/loader-circle';
   import { messageOf } from '#lib/api/http.ts';
   import {
     studies,
@@ -103,10 +104,7 @@
   </header>
   {#if suggesting}
     <p role="status" class="flex items-center gap-2 text-[14px] font-semibold">
-      <span
-        class="size-4 animate-spin rounded-full border-2 border-action border-t-transparent"
-        aria-hidden="true"
-      ></span>
+      <LoaderCircle class="size-4 shrink-0 animate-spin text-action" aria-hidden="true" />
       Matching columns to standard concepts and letting the model review them… this can take a minute.
     </p>
   {/if}

@@ -9,7 +9,7 @@
 
 <button
   type="button"
-  class="rounded-xl border border-field px-3.5 text-body aria-pressed:border-brand aria-pressed:bg-tint aria-pressed:text-brand"
+  class="h-8 rounded-full border border-field px-3.5 text-[14px] text-body aria-pressed:border-brand aria-pressed:bg-tint aria-pressed:text-brand"
   aria-pressed={pressed}
   onclick={() => (pressed = !pressed)}
   {...rest}

@@ -46,6 +46,11 @@ class AnalysisRequest(BaseModel):
 
 class ResultTable(BaseModel):
     columns: list[str]
+    column_sources: list[list[str]] = Field(
+        default_factory=list,
+        description="Per column, the warehouse columns (schema.table.column) it is computed from, traced from the SQL; "
+        "an empty entry reads none (a constant or COUNT(*)). Empty when the lineage could not be traced.",
+    )
     rows: list[list[Any]]
     row_count: int
     truncated: bool

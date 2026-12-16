@@ -14,6 +14,7 @@ from sqlglot.errors import OptimizeError, ParseError
 from sqlglot.optimizer.qualify import qualify
 
 from .access import LOCAL_CONCEPT_BASE, AccessScope, Schema, apply_scope, scoped_schema
+from .lineage import column_sources
 
 DIALECT = "duckdb"
 
@@ -71,6 +72,7 @@ class GuardReport:
     checks: list[tuple[str, bool, str]] = field(default_factory=list)  # (check, passed, detail)
     tables: list[str] = field(default_factory=list)
     concept_ids: list[int] = field(default_factory=list)
+    column_sources: list[list[str]] = field(default_factory=list)  # per result column: warehouse columns read
 
     def fail(self, check: str, detail: str) -> GuardReport:
         self.ok = False
@@ -229,6 +231,8 @@ def validate(
     rep.passed("concept ids", f"{len(lits)} literal concept id(s), all exist" if lits else "none used")
 
     rep.model_sql = tree.sql(dialect=DIALECT, pretty=True)
+    # Traced on the model's SQL before scoping, so the sources name only columns the user may see.
+    rep.column_sources = column_sources(tree, schema)
     # 7. access scope: last, so every earlier check judged the SQL the model wrote
     if scope is not None:
         tree = apply_scope(tree, full_schema, scope)

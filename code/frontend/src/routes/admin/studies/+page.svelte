@@ -1,4 +1,5 @@
 <script lang="ts">
+  import LoaderCircle from '@lucide/svelte/icons/loader-circle';
   import { goto, invalidateAll } from '$app/navigation';
   import { messageOf } from '#lib/api/http.ts';
   import { studies, type AdminStudy } from '#lib/api/studies.ts';
@@ -185,10 +186,7 @@
   <p class="text-[14px]">The study ID can be imported again afterwards.</p>
   {#if inProgress}
     <p role="status" class="flex items-center gap-3 text-[14px] font-semibold">
-      <span
-        class="size-4 animate-spin rounded-full border-2 border-danger border-t-transparent"
-        aria-hidden="true"
-      ></span>
+      <LoaderCircle class="size-4 shrink-0 animate-spin text-danger" aria-hidden="true" />
       Deleting {inProgress}… The warehouse is rewritten without it, which can take a moment.
     </p>
   {/if}

@@ -88,6 +88,7 @@ def test_analysis_includes_table_and_audit(client):
     body = ask(client, " ages ").json()
     assert body["question"] == "ages"
     assert body["table"]["rows"] == [[1, 50], [2, None]]
+    assert body["table"]["column_sources"] == [["omop.person.person_id"], ["omop.person.age_years"]]
     assert body["audit"]["entities"][0]["studies"] == ["T-1"]
     assert all(check["passed"] for check in body["audit"]["checks"])
 

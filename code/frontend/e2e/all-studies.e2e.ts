@@ -78,7 +78,7 @@ test('opens all studies from the sidebar with their metadata', async ({ page }) 
   await expect(restricted.getByRole('term')).toHaveCount(0);
   await expect(restricted.getByRole('list')).toHaveCount(0);
 
-  await page.getByRole('button', { name: '+ New analysis' }).click();
+  await page.getByRole('button', { name: 'New analysis' }).click();
   await expect(page).toHaveURL('/');
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('New analysis');
 });

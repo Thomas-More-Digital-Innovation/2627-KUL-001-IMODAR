@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Avatar from './Avatar.svelte';
   import { invalidateAll } from '$app/navigation';
   import { auth, type CurrentUser } from '#lib/api/auth.ts';
   import { messageOf } from '#lib/api/http.ts';
@@ -56,11 +57,7 @@
 </script>
 
 <div class="flex items-center gap-4 p-6">
-  <img
-    class="size-16 rounded-full object-cover"
-    src={user.avatar_url ?? '/images/avatar-lg.svg'}
-    alt=""
-  />
+  <Avatar url={user.avatar_url} class="size-16" />
   <div class="grid gap-1.5">
     <div class="flex gap-2">
       <Button type="button" disabled={busy} onclick={() => input.click()}>Change photo</Button>

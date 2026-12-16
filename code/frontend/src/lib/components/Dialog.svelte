@@ -1,4 +1,5 @@
 <script lang="ts">
+  import X from '@lucide/svelte/icons/x';
   import type { Snippet } from 'svelte';
   import Button from './Button.svelte';
   let {
@@ -22,7 +23,9 @@
 >
   <header class="flex justify-between px-8 pt-[26px] pb-2 text-[28px]">
     <h2 class="font-bold">{title}</h2>
-    <button class="px-1.5 py-px" aria-label="Close" onclick={() => (open = false)}>×</button>
+    <button class="px-1.5 py-px" aria-label="Close" onclick={() => (open = false)}>
+      <X class="size-6" aria-hidden="true" />
+    </button>
   </header>
   <div class="grid gap-5 px-8 pt-2 pb-6">{@render children()}</div>
   <footer class="flex justify-end gap-4 bg-[#f8fafb] px-8 py-7">

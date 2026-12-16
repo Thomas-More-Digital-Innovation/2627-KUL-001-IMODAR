@@ -19,13 +19,15 @@ from .contracts import (
 )
 
 
-def _table(result: ExecResult | None) -> ResultTable | None:
+def _table(result: ExecResult | None, sources: list[list[str]]) -> ResultTable | None:
     if result is None or result.df is None or result.error is not None:
         return None
     # pandas' encoder maps NaN, dates, decimals and numpy scalars, which the json module rejects.
     data = json.loads(result.df.to_json(orient="split", date_format="iso", double_precision=15))["data"]
+    columns = [str(column) for column in result.df.columns]
     return ResultTable(
-        columns=[str(column) for column in result.df.columns],
+        columns=columns,
+        column_sources=sources if len(sources) == len(columns) else [],
         rows=data,
         row_count=result.row_count,
         truncated=result.truncated,
@@ -103,7 +105,7 @@ def to_response(result: PipelineResult) -> AnalysisResult:
         status=result.status,
         summary=_summary(result),
         elapsed_ms=result.total_elapsed_ms,
-        table=_table(result.exec_result),
+        table=_table(result.exec_result, result.guard_report.column_sources if result.guard_report else []),
         graphs=_graphs(result),
         audit=AuditTrail(
             reasoning=result.plan_reasoning,
